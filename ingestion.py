@@ -186,6 +186,5 @@ async def main():
     log_info(f"Total Document Chunks Created: {len(splitted_docs)}", Colors.PURPLE)
     log_info(f"Total Document Chunks Indexed: {len(splitted_docs)}", Colors.PURPLE)
         
-
 if __name__ == "__main__":
     asyncio.run(main())
