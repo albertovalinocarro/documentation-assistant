@@ -105,7 +105,40 @@ async def async_extract(url_batches: List[List[str]]):
         )
     
     return all_pages
+# Async indexing of documents in batches
+async def index_documents_async(documents: List[Document], batch_size: int = 50):
+    """Process documents in batches asynchronously and index them into Pinecone."""
+    log_header("VECTOR STORAGE PHASE")
+    log_info(f"PineconeVectorStore: Starting to index {len(documents)} documents into Pinecone.", Colors.YELLOW)
+    
+    # Create batches
+    batches = [
+        documents[i : i + batch_size] for i in range(0, len(documents), batch_size)
+    ]
+    log_info(f"VectorStore Indexing: Split into {len(batches)} batches of {batch_size} for indexing.", Colors.BLUE)
 
+    # Process all batches concurrently
+    async def add_batch(batch: List[Document], batch_num: int):
+        try:
+            log_info(f"🔄 PineconeVectorStore: Indexing batch {batch_num} with {len(batch)} documents.", Colors.BLUE)
+            await vectorstore.add_documents(batch)
+            log_success(f"PineconeVectorStore: Successfully indexed batch {batch_num}/{len(batch)} ({len(batch)} documents).")
+        except Exception as e:
+            log_error(f"VectorStore Indexing: Failed to add batch {batch_num} with {len(batch)} documents. - {e}")
+            return False
+        return True
+    
+    # Process batches concurrently
+    tasks = [add_batch(batch, i + 1) for i, batch in enumerate(batches)]
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    
+    # Count successful and failed batches
+    successful_batches = sum(1 for result in results if result is True)
+    failed_batches = sum(1 for result in results if result is False or isinstance(result, Exception))
+    log_info(f"PineconeVectorStore: Indexed {successful_batches} batches successfully.", Colors.GREEN)
+    if failed_batches > 0:
+        log_warning(f"PineconeVectorStore: {failed_batches} batches failed during indexing.")
+    
 # Main ingestion process
 async def main():
     """Main async function to orchestrate the ingestion process."""
@@ -142,8 +175,17 @@ async def main():
     splitted_docs = text_splitter.split_documents(all_docs)
     log_info(f"TextSplitter: Completed {len(splitted_docs)} chunks splitting from {len(all_docs)} documents .", Colors.GREEN)
 
-    #return all_docs
-
+    # Process and index documents asynchronously
+    await index_documents_async(splitted_docs, batch_size=500)
+    
+    log_header("PIPELINE COMPLETED")
+    log_success("Documentation Ingestion Pipeline completed successfully!")
+    log_info("Summary: ", Colors.PURPLE)
+    log_info(f"Total URLs Mapped: {len(site_map['results'])}", Colors.PURPLE)
+    log_info(f"Total Documents Extracted: {len(all_docs)}", Colors.PURPLE)
+    log_info(f"Total Document Chunks Created: {len(splitted_docs)}", Colors.PURPLE)
+    log_info(f"Total Document Chunks Indexed: {len(splitted_docs)}", Colors.PURPLE)
+        
 
 if __name__ == "__main__":
     asyncio.run(main())
