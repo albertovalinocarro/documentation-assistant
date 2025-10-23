@@ -11,7 +11,7 @@ from pathlib import Path
 @dataclass
 class ModelConfig:
     """Configuration for language model settings."""
-    name: str = "gpt-3.5-turbo"
+    name: str = "gpt-4o-mini"
     temperature: float = 0.1
     max_tokens: int = 1000
     api_key: Optional[str] = field(default_factory=lambda: os.getenv("OPENAI_API_KEY"))

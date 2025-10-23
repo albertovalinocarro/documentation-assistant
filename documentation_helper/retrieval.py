@@ -38,7 +38,7 @@ class VectorRetriever(BaseRetriever):
     
     def __init__(
         self,
-        embedding_model: str = "text-embedding-ada-002",
+        embedding_model: str = "text-embedding-3-small",
         vector_store_type: str = "chroma",
         persist_directory: Optional[str] = None
     ):

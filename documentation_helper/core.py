@@ -18,7 +18,7 @@ class DocumentationHelper:
     def __init__(
         self,
         vector_store_path: Optional[str] = None,
-        model_name: str = "gpt-3.5-turbo",
+        model_name: str = "gpt-4o-mini",
         temperature: float = 0.1,
     ):
         """
