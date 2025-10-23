@@ -166,3 +166,5 @@ langchain-docs/
 
 
 apuntes.txt
+
+.env.local
