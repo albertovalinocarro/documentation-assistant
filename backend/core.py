@@ -1,32 +1,31 @@
 import os
 
 from dotenv import load_dotenv
-from langchain import hub
-from langchain.chains import create_retrieval_chain
-from langchain.tools.retriever import create_retriever_tool
-from langchain.chains.combine_documents import create_stuff_documents_chain
-from langchain_pinecone import PineconeVectorStore
-from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langchain.chains.retrieval import create_retrieval_chain
 
 load_dotenv()
 
-INDEX_NAME = os.getenv("PINECONE_INDEX_NAME", "documentation-helper-index")
-PINECONE_API_KEY = os.getenv("PINECONE_API_KEY")
+from langchain import hub
+from langchain.chains.combine_documents import create_stuff_documents_chain
+from langchain_pinecone import PineconeVectorStore
 
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+
+
+INDEX_NAME = os.getenv("PINECONE_INDEX_NAME")
 
 # Implement the retrieval-based documentation helper function
 def run_llm(query:str):
-    embeddings = OpenAIEmbeddings(model="text-embedding-ada-002")
+    embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+    
+    # Create the Pinecone vector store
     doc_search = PineconeVectorStore(
         index_name=INDEX_NAME,
-        api_key=PINECONE_API_KEY,
         embedding=embeddings
     )
     chat = ChatOpenAI(
-        model_name="gpt-4o-mini",
         temperature=0,
-        max_tokens=1000,
-        openai_api_key=os.getenv("OPENAI_API_KEY")
+        verbose=True
     )
 
     # Create the retrieval-based QA chain
@@ -35,7 +34,17 @@ def run_llm(query:str):
     stuff_documents_chain = create_stuff_documents_chain(
         chat, retrieval_qa_chat_prompt
     )
+    
+    # Create the retrieval chain
+    qa = create_retrieval_chain(
+        retriever=doc_search.as_retriever(),
+        combine_docs_chain=stuff_documents_chain
+    )
+    result = qa.invoke({"input": query})
+
+    return result
 
 
 if __name__ == "__main__":
-    pass
+    res = run_llm(query="What is a LangChain Chain?")
+    print(res["answer"])
