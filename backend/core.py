@@ -1,50 +1,60 @@
 import os
-
 from dotenv import load_dotenv
-from langchain.chains.retrieval import create_retrieval_chain
+
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langchain_pinecone import PineconeVectorStore
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import RunnablePassthrough
 
 load_dotenv()
 
-from langchain import hub
-from langchain.chains.combine_documents import create_stuff_documents_chain
-from langchain_pinecone import PineconeVectorStore
-
-from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+INDEX_NAME = os.getenv("PINECONE_INDEX_NAME", "lc-doc-helper-index")
 
 
-INDEX_NAME = os.getenv("PINECONE_INDEX_NAME")
+def run_llm(query: str):
+    """Run a retrieval-augmented generation query against your Pinecone index."""
 
-# Implement the retrieval-based documentation helper function
-def run_llm(query:str):
+    # 1️⃣ LLM and embeddings
+    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
     embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
-    
-    # Create the Pinecone vector store
-    doc_search = PineconeVectorStore(
-        index_name=INDEX_NAME,
-        embedding=embeddings
-    )
-    chat = ChatOpenAI(
-        temperature=0,
-        verbose=True
+
+    # 2️⃣  Vector store + retriever
+    vectorstore = PineconeVectorStore(index_name=INDEX_NAME, embedding=embeddings)
+    retriever = vectorstore.as_retriever(search_kwargs={"k": 5})
+
+    # 3️⃣  Prompt template
+    prompt = ChatPromptTemplate.from_template(
+        """
+            You are a helpful assistant that answers questions using the provided context.
+
+            Context:
+            {context}
+
+            Question: {question}
+            Answer:
+        """
     )
 
-    # Create the retrieval-based QA chain
-    retrieval_qa_chat_prompt = hub.pull("langchain-ai/retrieval-qa-chat")
-    # Create the stuff documents chain
-    stuff_documents_chain = create_stuff_documents_chain(
-        chat, retrieval_qa_chat_prompt
+    # 4️⃣  Build the retrieval-augmented chain (LCEL)
+    rag_chain = (
+        {"context": retriever, "question": RunnablePassthrough()}
+        | prompt
+        | llm
     )
-    
-    # Create the retrieval chain
-    qa = create_retrieval_chain(
-        retriever=doc_search.as_retriever(),
-        combine_docs_chain=stuff_documents_chain
-    )
-    result = qa.invoke({"input": query})
 
-    return result
+    # 5️⃣  Run it
+    result = rag_chain.invoke(query)
+
+   # Get docs separately for source display
+    docs = retriever.invoke(query)
+
+    return {
+        "answer": result.content,
+        "source_documents": docs,
+    }
+
 
 
 if __name__ == "__main__":
-    res = run_llm(query="What is a LangChain Chain?")
-    print(res["answer"])
+    result = run_llm("What is a LangChain Chain?")
+    print("\n🧠 Answer:\n", result)
