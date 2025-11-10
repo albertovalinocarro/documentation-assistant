@@ -1,12 +1,55 @@
 from typing import Set
 from dotenv import load_dotenv
 import streamlit as st
+import streamlit.components.v1 as components
 from backend.core import run_llm, store  # import store for memory clearing
 
 load_dotenv()
 
-st.set_page_config(page_title="Documentation Helper Bot", page_icon="🤖")
-st.header("📘 Documentation Helper Bot")
+st.set_page_config(page_title="Assistant", page_icon="🤖")
+st.markdown(
+    """
+    <style>
+    .chat-row { display: flex; margin: 0.35rem 0; align-items: flex-end; }
+    .left  { justify-content: flex-start; }
+    .right { justify-content: flex-end; }
+
+    .avatar {
+        width: 34px; height: 34px; border-radius: 50%;
+        display: flex; align-items: center; justify-content: center;
+        margin: 0 0.5rem; flex: 0 0 34px; font-size: 18px;
+        box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+    }
+    .avatar.user { background: linear-gradient(90deg, #4b6cb7, #182848); color: #fff; }
+    .avatar.bot  { background: #e9ecf2; color: #101828; }
+
+    .bubble {
+        display: inline-block;
+        padding: 0.8rem 1rem;
+        border-radius: 1rem;
+        max-width: 80%;
+        box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+        animation: fadeIn 0.25s ease-in;
+        line-height: 1.45;
+        word-wrap: break-word;
+        white-space: pre-wrap;
+    }
+    .bubble.user { background: linear-gradient(90deg, #4b6cb7, #182848); color: #fff; }
+    .bubble.bot  { background: #f6f7fb; border: 1px solid #e9ecf2; color: #101828; }
+
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+    /* Markdown niceties inside bubbles */
+    .bubble p { margin: 0 0 0.5rem 0; }
+    .bubble p:last-child { margin-bottom: 0; }
+    .bubble code { background: rgba(16,24,40,0.08); padding: 0.1rem 0.3rem; border-radius: 0.3rem; }
+    .bubble pre { background: #0f172a; color: #e2e8f0; padding: 0.75rem; border-radius: 0.6rem; overflow-x: auto; }
+    .bubble a { color: #2563eb; text-decoration: underline; }
+    </style>
+    """,
+    unsafe_allow_html=True
+)
+st.header("📘 Documentation Assistant")
 
 # Initialize session state
 if "user_prompt_history" not in st.session_state:
@@ -21,10 +64,34 @@ with st.sidebar:
 
     # Show session info
     st.markdown(f"**Session ID:** `{st.session_state['session_id']}`")
-    st.markdown(f"**Messages:** {len(st.session_state['chat_answer_history'])}")
+    st.markdown(f"**🦜 Messages:** {len(st.session_state['chat_answer_history'])}")
 
     # Clear chat button
-    if st.button("🧹 Clear Chat"):
+    st.markdown(
+        """
+        <style>
+        /* 🎨 Themed Clear Chat Button (sidebar) */
+        section[data-testid="stSidebar"] button[kind="secondary"]:first-of-type {
+            background: transparent !important;
+            color: #ef4444 !important; /* red tone */
+            border: 2px solid #ef4444 !important;
+            font-weight: 600 !important;
+            border-radius: 0.5rem !important;
+            transition: 0.2s;
+        }
+        section[data-testid="stSidebar"] button[kind="secondary"]:first-of-type:hover {
+            background: #ef4444 !important;
+            color: white !important;
+            transform: translateY(-1px);
+            box-shadow: 0 2px 6px rgba(239,68,68,0.25);
+        }
+        </style>
+        """,
+        unsafe_allow_html=True
+    )
+
+    # Clear Chat button opens a confirm modal
+    if st.button("🧹 Clear Chat", help="Erase the entire chat history"):
         st.session_state["user_prompt_history"].clear()
         st.session_state["chat_answer_history"].clear()
         st.session_state["chat_history"].clear()
@@ -40,9 +107,89 @@ with st.sidebar:
 st.divider()  # separates sidebar visually from main chat area
 
 # --- 💬 Main chat area ---
-prompt = st.text_input(
-    "Ask me anything about your documentation...",
-    key="user_input"
+with st.container():
+
+    if st.session_state.get("clear_input", False):
+        st.session_state["user_input"] = ""
+        st.session_state["clear_input"] = False
+
+    col1, col2 = st.columns([8, 1])  # 8:1 ratio for input and button
+
+    with col1:
+        prompt = st.text_area(
+            "Ask me anything about your documentation...",
+            key="user_input",
+            height=80,
+            placeholder="💬 Type your question here...",
+            label_visibility="collapsed",  # hides label for cleaner look
+        )
+
+    with col2:
+        send_clicked = st.button("📨", key="send_button", help="Send message", type="primary")
+
+# --- 🪄 JS shortcut: Enter → Send (Shift+Enter = newline) ---
+components.html(
+    """
+    <script>
+    const textareas = window.parent.document.querySelectorAll('textarea');
+    for (const ta of textareas) {
+        ta.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                const sendBtn = window.parent.document.querySelector('button[title="Send message"]');
+                if (sendBtn) sendBtn.click();
+            }
+        });
+    }
+    </script>
+    """,
+    height=0,
+)
+
+# --- 🎨 Button styling ---
+st.markdown(
+    """
+     <style>
+    /* Align text area + button */
+    div[data-testid="column"]:has(textarea) {
+        display: flex;
+        align-items: flex-end;
+    }
+    textarea {
+        min-height: 70px !important;
+        max-height: 200px !important;
+        resize: none !important;
+        overflow-y: auto !important;
+        border-radius: 0.6rem !important;
+        font-size: 1rem !important;
+    }
+    /* Bigger paper plane button */
+    button[kind="primary"] {
+        width: 100%;
+        height: 70px !important;
+        border-radius: 0.6rem;
+        background: linear-gradient(90deg, #4b6cb7, #182848);
+        color: white !important;
+        border: none;
+        font-size: 1.6rem;
+        transition: 0.15s;
+    }
+    button[kind="primary"]:hover {
+        transform: translateY(-1px);
+        opacity: 0.9;
+    }
+
+    /* Fade-in animation for assistant messages */
+    [data-testid="stChatMessage"][data-testid="stChatMessage"]:has(div[data-testid="stMarkdownContainer"]) {
+        animation: fadeIn 0.6s ease-in;
+    }
+    @keyframes fadeIn {
+        from { opacity: 0; transform: translateY(5px); }
+        to { opacity: 1; transform: translateY(0); }
+    }
+    </style>
+    """,
+    unsafe_allow_html=True
 )
 
 # Helper to format sources
@@ -51,8 +198,46 @@ def create_source_string(source_urls: Set[str]) -> str:
         return "No sources found"
     return "\n".join(f"{i}. {src}" for i, src in enumerate(sorted(source_urls), 1))
 
+# Helper to render a single message as a bubble
+def render_bubble(role: str, content_md: str):
+    """
+    role: "human" or "ai"
+    content_md: markdown string (we inject it into a styled div)
+    """
+    is_user = role in ("human", "user")
+    align_class = "right" if is_user else "left"
+    bubble_class = "user" if is_user else "bot"
+    avatar_class = "user" if is_user else "bot"
+    icon = "🧑‍💻" if is_user else "🤖"
+
+    # Layout: avatar + bubble (assistant on left; user on right)
+    left, middle, right = st.columns([1, 10, 1])
+    with middle:
+        if is_user:
+            # user: bubble then avatar on the right
+            st.markdown(
+                f'''
+                <div class="chat-row {align_class}">
+                    <div class="bubble {bubble_class}">{content_md}</div>
+                    <div class="avatar {avatar_class}">{icon}</div>
+                </div>
+                ''',
+                unsafe_allow_html=True
+            )
+        else:
+            # assistant: avatar then bubble on the left
+            st.markdown(
+                f'''
+                <div class="chat-row {align_class}">
+                    <div class="avatar {avatar_class}">{icon}</div>
+                    <div class="bubble {bubble_class}">{content_md}</div>
+                </div>
+                ''',
+                unsafe_allow_html=True
+            )
+
 # Handle prompt submission
-if prompt:
+if send_clicked and prompt.strip():
     with st.spinner("Thinking..."):
         response = run_llm(
             query=prompt,
@@ -70,16 +255,13 @@ if prompt:
         st.session_state["user_prompt_history"].append(prompt)
         st.session_state["chat_answer_history"].append(formatted)
         st.session_state["chat_history"].append(("human", prompt))
-        st.session_state["chat_history"].append(("ai", response["answer"]))
+        st.session_state["chat_history"].append(("ai", formatted))
+    # Clear after sending
+    st.session_state["clear_input"] = True
+    st.rerun()
 
 # Display the conversation
-if st.session_state["chat_answer_history"]:
+if st.session_state["chat_history"]:
     st.markdown("### 💬 Conversation History")
-    for response, user_prompt in zip(
-        st.session_state["chat_answer_history"],
-        st.session_state["user_prompt_history"]
-    ):
-        with st.chat_message("user"):
-            st.markdown(user_prompt)
-        with st.chat_message("assistant"):
-            st.markdown(response)
+    for role, content in st.session_state["chat_history"]:
+        render_bubble(role, content)
