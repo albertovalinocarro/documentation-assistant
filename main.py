@@ -1,56 +1,85 @@
 from typing import Set
 from dotenv import load_dotenv
 import streamlit as st
-from backend.core import run_llm
-
+from backend.core import run_llm, store  # import store for memory clearing
 
 load_dotenv()
 
-st.header("Documentation Helper Bot")
-# Initialize session state variables
-prompt = st.text_input("Prompt", placeholder="Enter your question here...")
+st.set_page_config(page_title="Documentation Helper Bot", page_icon="🤖")
+st.header("📘 Documentation Helper Bot")
 
-# Initialize session state variables for the user prompt and chat answer history 
-# The session state is a dictionary that stores the state of the application
+# Initialize session state
 if "user_prompt_history" not in st.session_state:
     st.session_state["user_prompt_history"] = []
-
-if "chat_answer_history" not in st.session_state:
     st.session_state["chat_answer_history"] = []
+    st.session_state["chat_history"] = []
+    st.session_state["session_id"] = "session_" + st.session_state.get("run_id", "default")
 
-# Helper function to create a string of sources
+# --- 🧭 Sidebar controls ---
+with st.sidebar:
+    st.subheader("⚙️ Controls")
+
+    # Show session info
+    st.markdown(f"**Session ID:** `{st.session_state['session_id']}`")
+    st.markdown(f"**Messages:** {len(st.session_state['chat_answer_history'])}")
+
+    # Clear chat button
+    if st.button("🧹 Clear Chat"):
+        st.session_state["user_prompt_history"].clear()
+        st.session_state["chat_answer_history"].clear()
+        st.session_state["chat_history"].clear()
+        st.session_state["user_input"] = ""
+        store.clear()
+        st.success("✅ Chat history cleared!")
+
+    # Optional debug toggle
+    show_debug = st.toggle("🔍 Show memory contents (dev only)", value=False)
+    if show_debug:
+        st.write(store)
+
+st.divider()  # separates sidebar visually from main chat area
+
+# --- 💬 Main chat area ---
+prompt = st.text_input(
+    "Ask me anything about your documentation...",
+    key="user_input"
+)
+
+# Helper to format sources
 def create_source_string(source_urls: Set[str]) -> str:
     if not source_urls:
         return "No sources found"
-    sources_string = ""
-    for i, source in enumerate(sorted(source_urls), 1):
-        sources_string += f"{i}. {source}\n"
-    return sources_string
+    return "\n".join(f"{i}. {src}" for i, src in enumerate(sorted(source_urls), 1))
 
-# Main logic to handle the prompt
+# Handle prompt submission
 if prompt:
-    with st.spinner("Thinking..."): # Show a spinner while the model is thinking
-        response = run_llm(query=prompt)  # now a dict
+    with st.spinner("Thinking..."):
+        response = run_llm(
+            query=prompt,
+            session_id=st.session_state["session_id"]
+        )
+
+        # Extract sources
         sources = {
             doc.metadata.get("source", "(no source)")
             for doc in response["source_documents"]
         }
         formatted = f"{response['answer']}\n\n**Sources:**\n{create_source_string(sources)}"
 
-        # Add the user prompt and chat answer to the history
+        # Update UI state
         st.session_state["user_prompt_history"].append(prompt)
         st.session_state["chat_answer_history"].append(formatted)
+        st.session_state["chat_history"].append(("human", prompt))
+        st.session_state["chat_history"].append(("ai", response["answer"]))
 
+# Display the conversation
 if st.session_state["chat_answer_history"]:
-    # Display the chat history. Iterate over the chat answer and user prompt history in parallel.
+    st.markdown("### 💬 Conversation History")
     for response, user_prompt in zip(
-        # Zip the chat answer and user prompt history in parallel.
         st.session_state["chat_answer_history"],
         st.session_state["user_prompt_history"]
     ):
-        # Display the user prompt in a chat message
         with st.chat_message("user"):
             st.markdown(user_prompt)
-        # Display the chat answer in a chat message
         with st.chat_message("assistant"):
             st.markdown(response)
