@@ -2,10 +2,12 @@ import os
 
 from dotenv import load_dotenv
 
+from langchain_core.tools import retriever
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from langchain_pinecone import PineconeVectorStore
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnablePassthrough
+from langchain_core.output_parsers import StrOutputParser
 # modern memory helpers
 from langchain_core.chat_history import InMemoryChatMessageHistory
 from langchain_core.runnables.history import RunnableWithMessageHistory
@@ -22,21 +24,43 @@ def get_session_history(session_id: str) -> InMemoryChatMessageHistory:
         store[session_id] = InMemoryChatMessageHistory()
     return store[session_id]
 
-def run_llm(query: str, session_id: str, k: int = 5):
-    """Run a retrieval-augmented generation query against your Pinecone index."""
+def _setup_rag(k:int = 5):
+    """
+    Internal helper that builds:
+      - llm (with streaming enabled)
+      - embeddings + vectorstore + retriever
+      - rephrase_chain
+      - rag_chain wrapped with history
+
+    Returns:
+      with_history_chain, retriever, rephrase_chain
+    """
 
     # 1️⃣ LLM and embeddings
-    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+    # streaming=True allows us to later call .stream(...)
+    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0, streaming=True)
     embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
 
-    # 2️⃣  Vector store + retriever
+    # 2️⃣ Vector store + retriever
     vectorstore = PineconeVectorStore(index_name=INDEX_NAME, embedding=embeddings)
     retriever = vectorstore.as_retriever(search_kwargs={"k": k})
 
-    # 3️⃣  Prompt template
+    # 3️⃣ Simple query rephrase chain (still no history here)
+    rephrase_prompt = ChatPromptTemplate.from_template(
+        "Rewrite the user question so it is a concise, standalone query for "
+        "searching technical documentation.\n\n"
+        "Original question:\n{question}\n\n"
+        "Rewritten search query:"
+    )
+    rephrase_chain = rephrase_prompt | llm | StrOutputParser()
+
+    # 4️⃣ Prompt template (unchanged)
     prompt = ChatPromptTemplate.from_template(
         """
             You are a helpful assistant that answers questions using the provided context.
+
+            Chat history:
+            {chat_history}
 
             Context:
             {context}
@@ -46,39 +70,103 @@ def run_llm(query: str, session_id: str, k: int = 5):
         """
     )
 
-    # 4️⃣  Build the retrieval-augmented chain (LCEL)
+    # 5️⃣ Build the retrieval-augmented chain (LCEL)
     rag_chain = (
         {
+            # use the *original* question inside the chain
             "context": (lambda x: x["question"]) | retriever,
-            "question": RunnablePassthrough(),
-            "chat_history": RunnablePassthrough(),
+            "question": (lambda x: x["question"]),
+            "chat_history": (lambda x: x.get("chat_history", [])),
         }
         | prompt
         | llm
     )
 
-    # 5️⃣ Wrap the chain with chat memory
+    # 6️⃣ Wrap the chain with chat memory
     with_history = RunnableWithMessageHistory(
         rag_chain,
         get_session_history,
-        input_messages_key="question",  # which key contains user message
+        input_messages_key="question",   # which key contains user message
         history_messages_key="chat_history",  # name of the memory variable
     )
 
-    # 5️⃣+1  Run it
+    return with_history, retriever, rephrase_chain
+
+
+def run_llm(query: str, session_id: str, k: int = 5):
+    """Run a retrieval-augmented generation query against your Pinecone index."""
+
+    with_history, retriever, rephrase_chain = _setup_rag(k=k)
+
+    # Use rephrased query for retrieval, but original question for answer
+    search_query = rephrase_chain.invoke({"question": query}).strip() or query
+
+    # Run it — still using the original question for the answer
     result = with_history.invoke(
         {"question": query},
-        config={"configurable": {"session_id": "user123"}} # TBD: make this dynamic
+        config={"configurable": {"session_id": session_id}}
     )
 
-   # Get docs separately for source display
-    docs = retriever.invoke(query)
+    # Get docs separately for source display, using the rephrased query
+    docs = retriever.invoke(search_query)
 
     return {
-        "answer": result.content,
+        "answer": result.content,   # result is an AIMessage
         "source_documents": docs,
     }
 
+
+def run_llm_stream(query: str, session_id: str, k: int = 5):
+    """
+    Streaming version of run_llm.
+
+    This is a generator that yields events of two types:
+
+      {"type": "chunk", "content": "..."}       # partial model output
+      {"type": "end", "answer": "...", "source_documents": [...]}  # final payload
+
+    Example future usage (e.g. in Streamlit):
+        for event in run_llm_stream("Explain LCEL", "demo123"):
+            if event["type"] == "chunk":
+                print(event["content"], end="", flush=True)
+            elif event["type"] == "end":
+                print("\\n\\nSources:", event["source_documents"])
+    """
+
+    with_history, retriever, rephrase_chain = _setup_rag(k=k)
+
+    # Use rephrased query for retrieval, but original question for answer
+    search_query = rephrase_chain.invoke({"question": query}).strip() or query
+
+    # Fetch docs up-front so we can return them at the end
+    docs = retriever.invoke(search_query)
+
+    full_answer = ""
+
+    # Stream chunks from the LLM with memory
+    for chunk in with_history.stream(
+        {"question": query},
+        config={"configurable": {"session_id": session_id}}
+    ):
+        # chunk is an AIMessageChunk; grab its text content
+        text = getattr(chunk, "content", "") or ""
+        if not text:
+            continue
+
+        full_answer += text
+
+        # Yield incremental token(s) / text
+        yield {
+            "type": "chunk",
+            "content": text,
+        }
+
+    # When streaming finishes, yield a final event with the full answer + docs
+    yield {
+        "type": "end",
+        "answer": full_answer,
+        "source_documents": docs,
+    }
 
 
 if __name__ == "__main__":
