@@ -2,7 +2,7 @@ from typing import Set
 from dotenv import load_dotenv
 import streamlit as st
 import streamlit.components.v1 as components
-from backend.core import run_llm, store  # import store for memory clearing
+from backend.core import run_llm, run_llm_stream, store
 
 load_dotenv()
 
@@ -65,6 +65,10 @@ with st.sidebar:
     # Show session info
     st.markdown(f"**Session ID:** `{st.session_state['session_id']}`")
     st.markdown(f"**🦜 Messages:** {len(st.session_state['chat_answer_history'])}")
+    use_streaming = st.toggle("⚡ Streaming mode", value=False)
+    # Retrieval controls
+    k = st.slider("📚 Retrieved documents (k)", min_value=2, max_value=10, value=5)
+
 
     # Clear chat button
     st.markdown(
@@ -238,25 +242,89 @@ def render_bubble(role: str, content_md: str):
 
 # Handle prompt submission
 if send_clicked and prompt.strip():
-    with st.spinner("Thinking..."):
-        response = run_llm(
-            query=prompt,
-            session_id=st.session_state["session_id"]
+    # Save user message in history
+    st.session_state["user_prompt_history"].append(prompt)
+    st.session_state["chat_history"].append(("human", prompt))
+
+    # Placeholder where we'll render the assistant bubble (for streaming and non-streaming)
+    bubble_placeholder = st.empty()
+
+    # --- STREAMING MODE -----------------------------------------------------
+    if use_streaming:
+        # Initial empty bubble (will be updated as text streams in)
+        bubble_placeholder.markdown(
+            """
+            <div class="chat-row left">
+                <div class="avatar bot">🤖</div>
+                <div class="bubble bot"></div>
+            </div>
+            """,
+            unsafe_allow_html=True
         )
 
-        # Extract sources
+        full_answer = ""
+        docs = []
+
+        # Stream chunks and update the bubble progressively
+        for event in run_llm_stream(prompt, st.session_state["session_id"], k=k):
+            if event["type"] == "chunk":
+                full_answer += event["content"]
+
+                # Re-render the bubble with the updated text
+                bubble_placeholder.markdown(
+                    f"""
+                    <div class="chat-row left">
+                        <div class="avatar bot">🤖</div>
+                        <div class="bubble bot">{full_answer}</div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True
+                )
+
+            elif event["type"] == "end":
+                docs = event["source_documents"]
+
+        # After streaming finishes → append sources footer
+        sources = {doc.metadata.get("source", "(no source)") for doc in docs}
+        full_answer_with_sources = (
+            full_answer + "\n\n**Sources:**\n" + create_source_string(sources)
+        )
+
+        # Store in history
+        st.session_state["chat_answer_history"].append(full_answer_with_sources)
+        st.session_state["chat_history"].append(("ai", full_answer_with_sources))
+
+    # --- NON-STREAMING MODE -------------------------------------------------
+    else:
+        with st.spinner("Thinking..."):
+            response = run_llm(
+                query=prompt,
+                session_id=st.session_state["session_id"],
+                k=k
+            )
+
         sources = {
             doc.metadata.get("source", "(no source)")
             for doc in response["source_documents"]
         }
         formatted = f"{response['answer']}\n\n**Sources:**\n{create_source_string(sources)}"
 
-        # Update UI state
-        st.session_state["user_prompt_history"].append(prompt)
+        # Render non-streamed answer once into the placeholder
+        bubble_placeholder.markdown(
+            f"""
+            <div class="chat-row left">
+                <div class="avatar bot">🤖</div>
+                <div class="bubble bot">{formatted}</div>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+        # Store in history
         st.session_state["chat_answer_history"].append(formatted)
-        st.session_state["chat_history"].append(("human", prompt))
         st.session_state["chat_history"].append(("ai", formatted))
-    # Clear after sending
+
+    # Clear input and refresh UI
     st.session_state["clear_input"] = True
     st.rerun()
 
