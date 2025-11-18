@@ -1,6 +1,5 @@
 import os
 
-from operator import itemgetter
 from dotenv import load_dotenv
 
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
@@ -23,7 +22,7 @@ def get_session_history(session_id: str) -> InMemoryChatMessageHistory:
         store[session_id] = InMemoryChatMessageHistory()
     return store[session_id]
 
-def run_llm(query: str, session_id: str = "default_session"):
+def run_llm(query: str, session_id: str, k: int = 5):
     """Run a retrieval-augmented generation query against your Pinecone index."""
 
     # 1️⃣ LLM and embeddings
@@ -32,7 +31,7 @@ def run_llm(query: str, session_id: str = "default_session"):
 
     # 2️⃣  Vector store + retriever
     vectorstore = PineconeVectorStore(index_name=INDEX_NAME, embedding=embeddings)
-    retriever = vectorstore.as_retriever(search_kwargs={"k": 5})
+    retriever = vectorstore.as_retriever(search_kwargs={"k": k})
 
     # 3️⃣  Prompt template
     prompt = ChatPromptTemplate.from_template(

@@ -65,6 +65,9 @@ with st.sidebar:
     # Show session info
     st.markdown(f"**Session ID:** `{st.session_state['session_id']}`")
     st.markdown(f"**🦜 Messages:** {len(st.session_state['chat_answer_history'])}")
+    # Retrieval controls
+    k = st.slider("📚 Retrieved documents (k)", min_value=2, max_value=10, value=5)
+
 
     # Clear chat button
     st.markdown(
@@ -241,7 +244,8 @@ if send_clicked and prompt.strip():
     with st.spinner("Thinking..."):
         response = run_llm(
             query=prompt,
-            session_id=st.session_state["session_id"]
+            session_id=st.session_state["session_id"],
+            k=k
         )
 
         # Extract sources
