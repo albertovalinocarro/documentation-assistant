@@ -7,6 +7,8 @@ from backend.core import run_llm, run_llm_stream, store
 load_dotenv()
 
 st.set_page_config(page_title="Assistant", page_icon="🤖")
+
+# --- Global styles ---
 st.markdown(
     """
     <style>
@@ -45,13 +47,46 @@ st.markdown(
     .bubble code { background: rgba(16,24,40,0.08); padding: 0.1rem 0.3rem; border-radius: 0.3rem; }
     .bubble pre { background: #0f172a; color: #e2e8f0; padding: 0.75rem; border-radius: 0.6rem; overflow-x: auto; }
     .bubble a { color: #2563eb; text-decoration: underline; }
+
+    .typing-indicator {
+        font-size: 0.9rem;
+        color: #6b7280;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        margin-top: 0.2rem;
+        margin-left: 0.25rem;
+        animation: fadeIn 0.3s ease-in;
+    }
+
+    .typing-indicator-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background-color: #9ca3af;
+        display: inline-block;
+        animation: typingBlink 1.2s infinite ease-in-out;
+    }
+
+    .typing-indicator-dot:nth-child(2) {
+        animation-delay: 0.15s;
+    }
+
+    .typing-indicator-dot:nth-child(3) {
+        animation-delay: 0.3s;
+    }
+
+    @keyframes typingBlink {
+        0%, 20% { opacity: 0.2; transform: translateY(0); }
+        50%     { opacity: 1;   transform: translateY(-2px); }
+        100%    { opacity: 0.2; transform: translateY(0); }
+    }
     </style>
     """,
     unsafe_allow_html=True
 )
-st.header("📘 Documentation Assistant")
 
-# Initialize session state
+# --- Init session state ---
 if "user_prompt_history" not in st.session_state:
     st.session_state["user_prompt_history"] = []
     st.session_state["chat_answer_history"] = []
@@ -65,12 +100,14 @@ with st.sidebar:
     # Show session info
     st.markdown(f"**Session ID:** `{st.session_state['session_id']}`")
     st.markdown(f"**🦜 Messages:** {len(st.session_state['chat_answer_history'])}")
-    use_streaming = st.toggle("⚡ Streaming mode", value=False)
+
     # Retrieval controls
     k = st.slider("📚 Retrieved documents (k)", min_value=2, max_value=10, value=5)
 
+    # 🔁 Streaming mode toggle (stores in session_state["streaming_mode"])
+    st.toggle("⚡ Streaming mode", value=False, key="streaming_mode")
 
-    # Clear chat button
+    # Clear chat button styles
     st.markdown(
         """
         <style>
@@ -94,7 +131,7 @@ with st.sidebar:
         unsafe_allow_html=True
     )
 
-    # Clear Chat button opens a confirm modal
+    # Clear Chat button
     if st.button("🧹 Clear Chat", help="Erase the entire chat history"):
         st.session_state["user_prompt_history"].clear()
         st.session_state["chat_answer_history"].clear()
@@ -108,16 +145,48 @@ with st.sidebar:
     if show_debug:
         st.write(store)
 
-st.divider()  # separates sidebar visually from main chat area
+st.divider()
+
+# --- Header + Streaming badge (reads updated streaming_mode) ---
+col_title, col_badge = st.columns([6, 2])
+
+with col_title:
+    st.header("📘 Documentation Assistant")
+
+with col_badge:
+    streaming_on = st.session_state.get("streaming_mode", False)
+    label = "⚡ Streaming ON" if streaming_on else "💤 Streaming OFF"
+    bg = "#22c55e" if streaming_on else "#e5e7eb"
+    fg = "#064e3b" if streaming_on else "#4b5563"
+
+    st.markdown(
+        f"""
+        <div style="
+            margin-top: 1.4rem;
+            display: inline-flex;
+            align-items: center;
+            padding: 0.25rem 0.7rem;
+            border-radius: 999px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            background: {bg};
+            color: {fg};
+            border: 1px solid rgba(15,23,42,0.08);
+            box-shadow: 0 1px 3px rgba(15,23,42,0.08);
+        ">
+            {label}
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
 
 # --- 💬 Main chat area ---
 with st.container():
-
     if st.session_state.get("clear_input", False):
         st.session_state["user_input"] = ""
         st.session_state["clear_input"] = False
 
-    col1, col2 = st.columns([8, 1])  # 8:1 ratio for input and button
+    col1, col2 = st.columns([8, 1])
 
     with col1:
         prompt = st.text_area(
@@ -125,7 +194,7 @@ with st.container():
             key="user_input",
             height=80,
             placeholder="💬 Type your question here...",
-            label_visibility="collapsed",  # hides label for cleaner look
+            label_visibility="collapsed",
         )
 
     with col2:
@@ -196,29 +265,23 @@ st.markdown(
     unsafe_allow_html=True
 )
 
-# Helper to format sources
+# --- Helpers ---
 def create_source_string(source_urls: Set[str]) -> str:
     if not source_urls:
         return "No sources found"
     return "\n".join(f"{i}. {src}" for i, src in enumerate(sorted(source_urls), 1))
 
-# Helper to render a single message as a bubble
+
 def render_bubble(role: str, content_md: str):
-    """
-    role: "human" or "ai"
-    content_md: markdown string (we inject it into a styled div)
-    """
     is_user = role in ("human", "user")
     align_class = "right" if is_user else "left"
     bubble_class = "user" if is_user else "bot"
     avatar_class = "user" if is_user else "bot"
     icon = "🧑‍💻" if is_user else "🤖"
 
-    # Layout: avatar + bubble (assistant on left; user on right)
     left, middle, right = st.columns([1, 10, 1])
     with middle:
         if is_user:
-            # user: bubble then avatar on the right
             st.markdown(
                 f'''
                 <div class="chat-row {align_class}">
@@ -229,7 +292,6 @@ def render_bubble(role: str, content_md: str):
                 unsafe_allow_html=True
             )
         else:
-            # assistant: avatar then bubble on the left
             st.markdown(
                 f'''
                 <div class="chat-row {align_class}">
@@ -240,18 +302,17 @@ def render_bubble(role: str, content_md: str):
                 unsafe_allow_html=True
             )
 
-# Handle prompt submission
+# --- Handle prompt submission ---
 if send_clicked and prompt.strip():
     # Save user message in history
     st.session_state["user_prompt_history"].append(prompt)
     st.session_state["chat_history"].append(("human", prompt))
 
-    # Placeholder where we'll render the assistant bubble (for streaming and non-streaming)
     bubble_placeholder = st.empty()
+    use_streaming = st.session_state.get("streaming_mode", False)
 
-    # --- STREAMING MODE -----------------------------------------------------
+    # STREAMING MODE
     if use_streaming:
-        # Initial empty bubble (will be updated as text streams in)
         bubble_placeholder.markdown(
             """
             <div class="chat-row left">
@@ -262,15 +323,31 @@ if send_clicked and prompt.strip():
             unsafe_allow_html=True
         )
 
+        typing_placeholder = st.empty()
+        typing_placeholder.markdown(
+            """
+            <div class="typing-indicator">
+                <span>🤖 Assistant is thinking</span>
+                <span class="typing-indicator-dot"></span>
+                <span class="typing-indicator-dot"></span>
+                <span class="typing-indicator-dot"></span>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
         full_answer = ""
         docs = []
+        first_chunk = True
 
-        # Stream chunks and update the bubble progressively
         for event in run_llm_stream(prompt, st.session_state["session_id"], k=k):
             if event["type"] == "chunk":
+                if first_chunk:
+                    typing_placeholder.empty()
+                    first_chunk = False
+
                 full_answer += event["content"]
 
-                # Re-render the bubble with the updated text
                 bubble_placeholder.markdown(
                     f"""
                     <div class="chat-row left">
@@ -284,17 +361,15 @@ if send_clicked and prompt.strip():
             elif event["type"] == "end":
                 docs = event["source_documents"]
 
-        # After streaming finishes → append sources footer
         sources = {doc.metadata.get("source", "(no source)") for doc in docs}
         full_answer_with_sources = (
             full_answer + "\n\n**Sources:**\n" + create_source_string(sources)
         )
 
-        # Store in history
         st.session_state["chat_answer_history"].append(full_answer_with_sources)
         st.session_state["chat_history"].append(("ai", full_answer_with_sources))
 
-    # --- NON-STREAMING MODE -------------------------------------------------
+    # NON-STREAMING MODE
     else:
         with st.spinner("Thinking..."):
             response = run_llm(
@@ -309,7 +384,6 @@ if send_clicked and prompt.strip():
         }
         formatted = f"{response['answer']}\n\n**Sources:**\n{create_source_string(sources)}"
 
-        # Render non-streamed answer once into the placeholder
         bubble_placeholder.markdown(
             f"""
             <div class="chat-row left">
@@ -320,15 +394,13 @@ if send_clicked and prompt.strip():
             unsafe_allow_html=True
         )
 
-        # Store in history
         st.session_state["chat_answer_history"].append(formatted)
         st.session_state["chat_history"].append(("ai", formatted))
 
-    # Clear input and refresh UI
     st.session_state["clear_input"] = True
     st.rerun()
 
-# Display the conversation
+# --- Display conversation ---
 if st.session_state["chat_history"]:
     st.markdown("### 💬 Conversation History")
     for role, content in st.session_state["chat_history"]:
