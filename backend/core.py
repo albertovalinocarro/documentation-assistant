@@ -19,6 +19,19 @@ INDEX_NAME = os.getenv("PINECONE_INDEX_NAME", "lc-doc-helper-index")
 # Simple in memory store
 store = {}
 
+# Helper
+def filter_docs_by_score(docs, threshold=0.55):
+    """
+    Keep only docuemnts with similarities >= threshold.
+    """
+    filtered = []
+    for doc in docs:
+        score = doc.metadata.get("score")
+        if score is None or score >= threshold:
+            filtered.append(doc)
+    return filtered
+
+
 def get_session_history(session_id: str) -> InMemoryChatMessageHistory:
     if session_id not in store:
         store[session_id] = InMemoryChatMessageHistory()
@@ -43,7 +56,17 @@ def _setup_rag(k:int = 5):
 
     # 2️⃣ Vector store + retriever
     vectorstore = PineconeVectorStore(index_name=INDEX_NAME, embedding=embeddings)
-    retriever = vectorstore.as_retriever(search_kwargs={"k": k})
+    # Maximal Marginal Relevance
+    retriever = vectorstore.as_retriever(
+        search_type="mmr", #smarter, diverse retrieval
+        search_kwargs={
+            "k":k,
+            "fetch_k": max(k * 3, 20), # pull more candidates then filter
+            "lambda_mult": 0.7, # balanace (0.5–0.8 usually best)
+            "include_metadata": True,
+            "include_scores": True,
+        }
+    )
 
     # 3️⃣ Simple query rephrase chain (still no history here)
     rephrase_prompt = ChatPromptTemplate.from_template(
@@ -74,7 +97,7 @@ def _setup_rag(k:int = 5):
     rag_chain = (
         {
             # use the *original* question inside the chain
-            "context": (lambda x: x["question"]) | retriever,
+            "context": (lambda x: x["question"]) | retriever | filter_docs_by_score,
             "question": (lambda x: x["question"]),
             "chat_history": (lambda x: x.get("chat_history", [])),
         }
@@ -91,7 +114,6 @@ def _setup_rag(k:int = 5):
     )
 
     return with_history, retriever, rephrase_chain
-
 
 def run_llm(query: str, session_id: str, k: int = 5):
     """Run a retrieval-augmented generation query against your Pinecone index."""
@@ -114,7 +136,6 @@ def run_llm(query: str, session_id: str, k: int = 5):
         "answer": result.content,   # result is an AIMessage
         "source_documents": docs,
     }
-
 
 def run_llm_stream(query: str, session_id: str, k: int = 5):
     """
