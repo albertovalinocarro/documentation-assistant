@@ -145,8 +145,6 @@ with st.sidebar:
     if show_debug:
         st.write(store)
 
-st.divider()
-
 # --- Header + Streaming badge (reads updated streaming_mode) ---
 col_title, col_badge = st.columns([6, 2])
 
@@ -179,6 +177,8 @@ with col_badge:
         """,
         unsafe_allow_html=True
     )
+
+st.divider()
 
 # --- 💬 Main chat area ---
 with st.container():
@@ -266,10 +266,41 @@ st.markdown(
 )
 
 # --- Helpers ---
-def create_source_string(source_urls: Set[str]) -> str:
-    if not source_urls:
-        return "No sources found"
-    return "\n".join(f"{i}. {src}" for i, src in enumerate(sorted(source_urls), 1))
+def render_sources_markdown(docs) -> str:
+    """
+    Build a small markdown list of sources from the retrieved documents.
+
+    - Uses metadata["title"] when available.
+    - Otherwise falls back to the tail of metadata["source"].
+    - If we have a URL (metadata["url"] or an http(s) source), render as a clickable link.
+    """
+    lines = []
+    seen = set()
+
+    for idx, doc in enumerate(docs, 1):
+        meta = getattr(doc, "metadata", {}) or {}
+
+        raw_source = meta.get("source") or meta.get("path") or meta.get("file_name") or "Unknown source"
+        title = meta.get("title") or str(raw_source).split("/")[-1]
+        url = meta.get("url")
+
+        # If no explicit url but source look like URl, use it
+        if not url and isinstance(raw_source, str) and raw_source.startswith(("http://", "https://")):
+            url = raw_source
+
+        key = (title, url or raw_source)
+        if key in seen:
+            continue
+        seen.add(key)
+
+        if url:
+            line = f"- [{title}]({url})"
+        else:
+            line = f"- `{title}`"
+
+        lines.append(line)
+
+    return "\n".join(lines) if lines else "No sources found"
 
 
 def render_bubble(role: str, content_md: str):
@@ -309,10 +340,13 @@ if send_clicked and prompt.strip():
     st.session_state["chat_history"].append(("human", prompt))
 
     bubble_placeholder = st.empty()
+    scroll_placeholder = st.empty()  # used for auto-scroll JS
+
     use_streaming = st.session_state.get("streaming_mode", False)
 
     # STREAMING MODE
     if use_streaming:
+        # Initial empty bubble (will be updated as text streams in)
         bubble_placeholder.markdown(
             """
             <div class="chat-row left">
@@ -323,6 +357,7 @@ if send_clicked and prompt.strip():
             unsafe_allow_html=True
         )
 
+        # Typing indicator under the input
         typing_placeholder = st.empty()
         typing_placeholder.markdown(
             """
@@ -340,62 +375,111 @@ if send_clicked and prompt.strip():
         docs = []
         first_chunk = True
 
-        for event in run_llm_stream(prompt, st.session_state["session_id"], k=k):
-            if event["type"] == "chunk":
-                if first_chunk:
-                    typing_placeholder.empty()
-                    first_chunk = False
+        try:
+            # 🚿 Stream chunks and update the bubble progressively
+            for event in run_llm_stream(prompt, st.session_state["session_id"], k=k):
+                if event["type"] == "chunk":
+                    if first_chunk:
+                        typing_placeholder.empty();
+                        first_chunk = False
+                    
+                    full_answer += event["content"]
 
-                full_answer += event["content"]
+                    bubble_placeholder.markdown(
+                        f"""
+                        <div class="chat-row left">
+                            <div class="avatar bot">🤖</div>
+                            <div class="bubble bot">{full_answer}</div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True
+                    )
+                
+                elif event["type"] == "end":
+                    docs = event["source_documents"]
+            
+            # ✅ Normal success path
+            # After streaming finishes → append sources footer
+            sources_md = render_sources_markdown(docs)
+            full_answer_with_sources = (
+                full_answer + "\n\n**Sources:**\n" +sources_md
+            )
+            # Store in history
+            st.session_state["chat_answer_history"].append(full_answer_with_sources)
+            st.session_state["chat_history"].append(("ai", full_answer_with_sources))
 
-                bubble_placeholder.markdown(
-                    f"""
-                    <div class="chat-row left">
-                        <div class="avatar bot">🤖</div>
-                        <div class="bubble bot">{full_answer}</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True
-                )
+        except Exception as e:
+            # ❌ Error path: show friendly message instead of crashing
+            typing_placeholder.empty()
 
-            elif event["type"] == "end":
-                docs = event["source_documents"]
+            error_msg = (
+                "⚠️ Sorry, something went wrong while generating the answer. "
+                "Please try again in a moment."
+            )
 
-        sources = {doc.metadata.get("source", "(no source)") for doc in docs}
-        full_answer_with_sources = (
-            full_answer + "\n\n**Sources:**\n" + create_source_string(sources)
-        )
+            bubble_placeholder.markdown(
+                f"""
+                <div class="chat-row left">
+                    <div class="avatar bot">🤖</div>
+                    <div class="bubble bot">{error_msg}</div>
+                </div>
+                """,
+                unsafe_allow_html=True
+            )
 
-        st.session_state["chat_answer_history"].append(full_answer_with_sources)
-        st.session_state["chat_history"].append(("ai", full_answer_with_sources))
+            # Add to history so user sees it in the conversation
+            st.session_state["chat_answer_history"].append(error_msg)
+            st.session_state["chat_history"].append(("ai", error_msg))
+
+            # Optional: log to backend console for debugging
+            print("Error in run_llm_stream:", repr(e))
 
     # NON-STREAMING MODE
     else:
-        with st.spinner("Thinking..."):
-            response = run_llm(
-                query=prompt,
-                session_id=st.session_state["session_id"],
-                k=k
+        try:
+            with st.spinner("Thinking..."):
+                response = run_llm(
+                    query=prompt,
+                    session_id=st.session_state["session_id"],
+                    k=k
+                )
+            
+            sources_md = render_sources_markdown(response["source_documents"])
+            formatted = f"{response['answer']}\n\n**Sources:**\n{sources_md}"
+
+            bubble_placeholder.markdown(
+                f"""
+                <div class="chat-row left">
+                    <div class="avatar bot">🤖</div>
+                    <div class="bubble bot">{formatted}</div>
+                </div>
+                """,
+                unsafe_allow_html=True
             )
 
-        sources = {
-            doc.metadata.get("source", "(no source)")
-            for doc in response["source_documents"]
-        }
-        formatted = f"{response['answer']}\n\n**Sources:**\n{create_source_string(sources)}"
+            st.session_state["chat_answer_history"].append(formatted)
+            st.session_state["chat_history"].append(("ai", formatted))
 
-        bubble_placeholder.markdown(
-            f"""
-            <div class="chat-row left">
-                <div class="avatar bot">🤖</div>
-                <div class="bubble bot">{formatted}</div>
-            </div>
-            """,
-            unsafe_allow_html=True
-        )
+        except Exception as e:
+            error_msg = (
+                "⚠️ Sorry, I couldn't reach the documentation backend. "
+                "Please try again in a moment."
+            )
 
-        st.session_state["chat_answer_history"].append(formatted)
-        st.session_state["chat_history"].append(("ai", formatted))
+            bubble_placeholder.markdown(
+                f"""
+                <div class="chat-row left">
+                    <div class="avatar bot">🤖</div>
+                    <div class="bubble bot">{error_msg}</div>
+                </div>
+                """,
+                unsafe_allow_html=True
+            )
+
+            st.session_state["chat_answer_history"].append(error_msg)
+            st.session_state["chat_history"].append(("ai", error_msg))
+
+            print("Error in run_llm:", repr(e))
 
     st.session_state["clear_input"] = True
     st.rerun()
