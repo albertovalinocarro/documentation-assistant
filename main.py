@@ -158,6 +158,39 @@ with st.sidebar:
     if show_debug:
         st.write(store)
 
+    # Retrieval debug section
+    show_retrieval_debug = st.toggle(
+        "📊 Show retrieval debug",
+        value=False,
+        key="show_retrieval_debug",
+    )
+    if show_retrieval_debug and "last_retrieval" in st.session_state:
+        lr = st.session_state["last_retrieval"]
+        docs = lr.get("docs", []) or []
+
+        st.markdown("### 📊 Retrieval debug")
+        st.markdown(
+            f"- **Mode:** `{'MMR' if lr.get('use_mmr') else 'similarity'}`\n"
+            f"- **k:** `{lr.get('k')}`\n"
+            f"- **Score threshold:** `{lr.get('score_threshold'):.2f}`\n"
+            f"- **Returned docs:** `{len(docs)}`"
+        )
+
+        if docs:
+            lines = []
+            for i, doc in enumerate(docs, 1):
+                meta = getattr(doc, "metadata", {}) or {}
+                score = meta.get("score")
+                score_str = f"{score:.3f}" if isinstance(score, (int, float)) else "N/A"
+                raw_source = meta.get("source") or meta.get("path") or meta.get("file_name") or "Unknown source"
+                title = meta.get("title") or str(raw_source).split("/")[-1]
+
+                lines.append(f"{i}. `{title}` — score: `{score_str}`")
+                
+            st.markdown("\n".join(lines))
+        else:
+            st.markdown("_No docuemnts captured for this answer._")
+
 # --- Header + Streaming badge (reads updated streaming_mode) ---
 col_title, col_badge = st.columns([6, 2])
 
@@ -430,6 +463,14 @@ if send_clicked and prompt.strip():
             st.session_state["chat_answer_history"].append(full_answer_with_sources)
             st.session_state["chat_history"].append(("ai", full_answer_with_sources))
 
+            # Store retrieval info for debug panel
+            st.session_state["last_retrieval"] = {
+                "use_mmr": use_mmr,
+                "score_threshold": score_threshold,
+                "k": k,
+                "docs": docs,
+            }
+
         except Exception as e:
             # ❌ Error path: show friendly message instead of crashing
             typing_placeholder.empty()
@@ -483,6 +524,14 @@ if send_clicked and prompt.strip():
 
             st.session_state["chat_answer_history"].append(formatted)
             st.session_state["chat_history"].append(("ai", formatted))
+
+            # Store retrieval info for debug panel
+            st.session_state["last_retrieval"] ={
+                "use_mmr": use_mmr,
+                "score_threshold": score_threshold,
+                "k": k,
+                "docs": response["source_documents"],
+            }
 
         except Exception as e:
             error_msg = (
