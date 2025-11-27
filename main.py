@@ -97,53 +97,155 @@ if "user_prompt_history" not in st.session_state:
 with st.sidebar:
     st.subheader("⚙️ Controls")
 
-    # Show session info
-    st.markdown(f"**Session ID:** `{st.session_state['session_id']}`")
-    st.markdown(f"**🦜 Messages:** {len(st.session_state['chat_answer_history'])}")
+    #1) Show session info
+    with st.expander(" Session info", expanded=True):
+        st.markdown(f"**Session ID:** `{st.session_state['session_id']}`")
+        st.markdown(f"**🦜 Messages:** {len(st.session_state['chat_answer_history'])}")
 
-    # Retrieval controls
-    k = st.slider("📚 Retrieved documents (k)", min_value=2, max_value=10, value=5)
+        st.divider()
 
-    # 🔁 Streaming mode toggle (stores in session_state["streaming_mode"])
-    st.toggle("⚡ Streaming mode", value=False, key="streaming_mode")
+        # Clear chat button styles
+        st.markdown(
+            """
+            <style>
+            /* 🎨 Themed Clear Chat Button (sidebar) */
+            section[data-testid="stSidebar"] button[kind="secondary"]:first-of-type {
+                background: transparent !important;
+                color: #ef4444 !important; /* red tone */
+                border: 2px solid #ef4444 !important;
+                font-weight: 600 !important;
+                border-radius: 0.5rem !important;
+                transition: 0.2s;
+            }
+            section[data-testid="stSidebar"] button[kind="secondary"]:first-of-type:hover {
+                background: #ef4444 !important;
+                color: white !important;
+                transform: translateY(-1px);
+                box-shadow: 0 2px 6px rgba(239,68,68,0.25);
+            }
+            </style>
+            """,
+            unsafe_allow_html=True
+        )
 
-    # Clear chat button styles
-    st.markdown(
-        """
+        # Clear Chat button
+        if st.button("🧹 Clear Chat", help="Erase the entire chat history"):
+            st.session_state["user_prompt_history"].clear()
+            st.session_state["chat_answer_history"].clear()
+            st.session_state["chat_history"].clear()
+            st.session_state["user_input"] = ""
+            store.clear()
+            st.success("✅ Chat history cleared!")
+
+    # Divider style
+    st.markdown("""
         <style>
-        /* 🎨 Themed Clear Chat Button (sidebar) */
-        section[data-testid="stSidebar"] button[kind="secondary"]:first-of-type {
-            background: transparent !important;
-            color: #ef4444 !important; /* red tone */
-            border: 2px solid #ef4444 !important;
-            font-weight: 600 !important;
-            border-radius: 0.5rem !important;
-            transition: 0.2s;
-        }
-        section[data-testid="stSidebar"] button[kind="secondary"]:first-of-type:hover {
-            background: #ef4444 !important;
-            color: white !important;
-            transform: translateY(-1px);
-            box-shadow: 0 2px 6px rgba(239,68,68,0.25);
+        hr {
+            margin: 0.8rem 0 !important;
+            border-top: 1px solid rgba(0,0,0,0.15);
         }
         </style>
-        """,
-        unsafe_allow_html=True
-    )
+    """, unsafe_allow_html=True)
 
-    # Clear Chat button
-    if st.button("🧹 Clear Chat", help="Erase the entire chat history"):
-        st.session_state["user_prompt_history"].clear()
-        st.session_state["chat_answer_history"].clear()
-        st.session_state["chat_history"].clear()
-        st.session_state["user_input"] = ""
-        store.clear()
-        st.success("✅ Chat history cleared!")
+    st.divider()
 
-    # Optional debug toggle
-    show_debug = st.toggle("🔍 Show memory contents (dev only)", value=False)
-    if show_debug:
-        st.write(store)
+    # 2) Retrieval settings
+    with st.expander(" 📚 Retrieval settings", expanded=False):
+        k = st.slider(" Retrieved documents (k)", min_value=2, max_value=10, value=5)
+
+        st.divider()
+
+        # MMR
+        use_mmr = st.toggle(
+            "🎯 Use MMR Retrieval",
+            value=True,
+            key="use_mmr",
+            help="Maximal Marginal Relevance, smarter and diverse retrieval.",
+        )
+
+        st.divider()
+
+        score_threshold = st.slider(
+            "⚖️ Score threshold",
+            min_value=0.0,
+            max_value=1.0,
+            value=0.55,
+            step=0.01,
+            key="score_threshold",
+            help="Drop docuemnts with similarity socre below this value."
+        )
+
+    st.divider()
+
+    # 3) Response / streaming mode
+    with st.expander(" 🧪 Response mode", expanded=False):
+        # 🔁 Streaming mode toggle (stores in session_state["streaming_mode"])
+        st.toggle(
+            "⚡ Streaming mode",
+            value=False,
+            key="streaming_mode",
+            help="When enabled, answers stream token by token."
+        )
+
+        st.divider()
+
+        # Answer style/type
+        answer_style = st.selectbox(
+            "Answer style",
+            options=["🧩 Auto", "🌱 Beginner", "🧠 Expert"],
+            index=0,
+            key="answer_style",
+            help=(
+                "Auto: normal behavior. "
+                "Beginner: more step-by-step and explanatory. "
+                "Expert: concise, assumes you're an experienced dev."
+            ),
+        )
+    
+    st.divider()
+
+    # 4) Debug tools
+    with st.expander("🛠️ Debug tools", expanded=False):
+        # Optional debug toggle
+        show_debug = st.toggle("🔍 Show memory contents (dev only)", value=False)
+        if show_debug:
+            st.write(store)
+
+        st.divider()
+
+        # Retrieval debug section
+        show_retrieval_debug = st.toggle(
+            "📊 Show retrieval debug",
+            value=False,
+            key="show_retrieval_debug",
+        )
+        
+        if show_retrieval_debug and "last_retrieval" in st.session_state:
+            lr = st.session_state["last_retrieval"]
+            docs = lr.get("docs", []) or []
+
+            st.markdown("### 📊 Retrieval debug")
+            st.markdown(
+                f"- **Mode:** `{'MMR' if lr.get('use_mmr') else 'similarity'}`\n"
+                f"- **k:** `{lr.get('k')}`\n"
+                f"- **Score threshold:** `{lr.get('score_threshold'):.2f}`\n"
+                f"- **Returned docs:** `{len(docs)}`"
+            )
+
+            if docs:
+                lines = []
+                for i, doc in enumerate(docs, 1):
+                    meta = getattr(doc, "metadata", {}) or {}
+                    score = meta.get("score")
+                    score_str = f"{score:.3f}" if isinstance(score, (int, float)) else "N/A"
+                    raw_source = meta.get("source") or meta.get("path") or meta.get("file_name") or "Unknown source"
+                    title = meta.get("title") or str(raw_source).split("/")[-1]
+
+                    lines.append(f"{i}. `{title}` — score: `{score_str}`")
+                    
+                st.markdown("\n".join(lines))
+            else:
+                st.markdown("_No docuemnts captured for this answer._")
 
 # --- Header + Streaming badge (reads updated streaming_mode) ---
 col_title, col_badge = st.columns([6, 2])
@@ -270,20 +372,27 @@ def render_sources_markdown(docs) -> str:
     """
     Build a small markdown list of sources from the retrieved documents.
 
-    - Uses metadata["title"] when available.
-    - Otherwise falls back to the tail of metadata["source"].
-    - If we have a URL (metadata["url"] or an http(s) source), render as a clickable link.
+    Each line is numbered [i] so it matches the inline citations.
     """
+
+    if not docs:
+        return "No sources found"
+
     lines = []
     seen = set()
 
     for idx, doc in enumerate(docs, 1):
         meta = getattr(doc, "metadata", {}) or {}
 
-        raw_source = meta.get("source") or meta.get("path") or meta.get("file_name") or "Unknown source"
+        raw_source = (
+            meta.get("source")
+            or meta.get("path")
+            or meta.get("file_name")
+            or "Unknown source"
+        )
         title = meta.get("title") or str(raw_source).split("/")[-1]
-        url = meta.get("url")
 
+        url = meta.get("url")
         # If no explicit url but source look like URl, use it
         if not url and isinstance(raw_source, str) and raw_source.startswith(("http://", "https://")):
             url = raw_source
@@ -293,10 +402,11 @@ def render_sources_markdown(docs) -> str:
             continue
         seen.add(key)
 
+        # Build markdown line
         if url:
-            line = f"- [{title}]({url})"
+            line = f"[{idx}] [{title}]({url})"
         else:
-            line = f"- `{title}`"
+            line = f"[{idx}] `{title}`"
 
         lines.append(line)
 
@@ -342,7 +452,11 @@ if send_clicked and prompt.strip():
     bubble_placeholder = st.empty()
     scroll_placeholder = st.empty()  # used for auto-scroll JS
 
+    # Read curent modes from session_state
     use_streaming = st.session_state.get("streaming_mode", False)
+    use_mmr = st.session_state.get("use_mmr", True)
+    score_threshold = st.session_state.get("score_threshold", 0.55)
+    answer_style = st.session_state.get("answer_style", "Auto")
 
     # STREAMING MODE
     if use_streaming:
@@ -377,7 +491,14 @@ if send_clicked and prompt.strip():
 
         try:
             # 🚿 Stream chunks and update the bubble progressively
-            for event in run_llm_stream(prompt, st.session_state["session_id"], k=k):
+            for event in run_llm_stream(
+                prompt,
+                st.session_state["session_id"],
+                k=k,
+                use_mmr=use_mmr,
+                score_threshold=score_threshold,
+                answer_style=answer_style,
+            ):
                 if event["type"] == "chunk":
                     if first_chunk:
                         typing_placeholder.empty();
@@ -407,6 +528,14 @@ if send_clicked and prompt.strip():
             # Store in history
             st.session_state["chat_answer_history"].append(full_answer_with_sources)
             st.session_state["chat_history"].append(("ai", full_answer_with_sources))
+
+            # Store retrieval info for debug panel
+            st.session_state["last_retrieval"] = {
+                "use_mmr": use_mmr,
+                "score_threshold": score_threshold,
+                "k": k,
+                "docs": docs,
+            }
 
         except Exception as e:
             # ❌ Error path: show friendly message instead of crashing
@@ -441,7 +570,10 @@ if send_clicked and prompt.strip():
                 response = run_llm(
                     query=prompt,
                     session_id=st.session_state["session_id"],
-                    k=k
+                    k=k,
+                    use_mmr=use_mmr,
+                    score_threshold=score_threshold,
+                    answer_style=answer_style,
                 )
             
             sources_md = render_sources_markdown(response["source_documents"])
@@ -459,6 +591,14 @@ if send_clicked and prompt.strip():
 
             st.session_state["chat_answer_history"].append(formatted)
             st.session_state["chat_history"].append(("ai", formatted))
+
+            # Store retrieval info for debug panel
+            st.session_state["last_retrieval"] ={
+                "use_mmr": use_mmr,
+                "score_threshold": score_threshold,
+                "k": k,
+                "docs": response["source_documents"],
+            }
 
         except Exception as e:
             error_msg = (
