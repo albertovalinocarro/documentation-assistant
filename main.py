@@ -97,99 +97,136 @@ if "user_prompt_history" not in st.session_state:
 with st.sidebar:
     st.subheader("⚙️ Controls")
 
-    # Show session info
-    st.markdown(f"**Session ID:** `{st.session_state['session_id']}`")
-    st.markdown(f"**🦜 Messages:** {len(st.session_state['chat_answer_history'])}")
+    #1) Show session info
+    with st.expander(" Session info", expanded=True):
+        st.markdown(f"**Session ID:** `{st.session_state['session_id']}`")
+        st.markdown(f"**🦜 Messages:** {len(st.session_state['chat_answer_history'])}")
 
-    # Retrieval controls
-    k = st.slider("📚 Retrieved documents (k)", min_value=2, max_value=10, value=5)
+        st.divider()
 
-    # MMR
-    use_mmr = st.toggle("🎯 Use MMR Retrieval", value=True, key="use_mmr")
-
-    score_threshold = st.slider(
-        "⚖️ Score threshold",
-        min_value=0.0,
-        max_value=1.0,
-        value=0.55,
-        step=0.01,
-        key="score_threshold",
-        help="Drop docuemnts with similarity socre below this value."
-    )
-
-    # 🔁 Streaming mode toggle (stores in session_state["streaming_mode"])
-    st.toggle("⚡ Streaming mode", value=False, key="streaming_mode")
-
-    # Clear chat button styles
-    st.markdown(
-        """
-        <style>
-        /* 🎨 Themed Clear Chat Button (sidebar) */
-        section[data-testid="stSidebar"] button[kind="secondary"]:first-of-type {
-            background: transparent !important;
-            color: #ef4444 !important; /* red tone */
-            border: 2px solid #ef4444 !important;
-            font-weight: 600 !important;
-            border-radius: 0.5rem !important;
-            transition: 0.2s;
-        }
-        section[data-testid="stSidebar"] button[kind="secondary"]:first-of-type:hover {
-            background: #ef4444 !important;
-            color: white !important;
-            transform: translateY(-1px);
-            box-shadow: 0 2px 6px rgba(239,68,68,0.25);
-        }
-        </style>
-        """,
-        unsafe_allow_html=True
-    )
-
-    # Clear Chat button
-    if st.button("🧹 Clear Chat", help="Erase the entire chat history"):
-        st.session_state["user_prompt_history"].clear()
-        st.session_state["chat_answer_history"].clear()
-        st.session_state["chat_history"].clear()
-        st.session_state["user_input"] = ""
-        store.clear()
-        st.success("✅ Chat history cleared!")
-
-    # Optional debug toggle
-    show_debug = st.toggle("🔍 Show memory contents (dev only)", value=False)
-    if show_debug:
-        st.write(store)
-
-    # Retrieval debug section
-    show_retrieval_debug = st.toggle(
-        "📊 Show retrieval debug",
-        value=False,
-        key="show_retrieval_debug",
-    )
-    if show_retrieval_debug and "last_retrieval" in st.session_state:
-        lr = st.session_state["last_retrieval"]
-        docs = lr.get("docs", []) or []
-
-        st.markdown("### 📊 Retrieval debug")
+        # Clear chat button styles
         st.markdown(
-            f"- **Mode:** `{'MMR' if lr.get('use_mmr') else 'similarity'}`\n"
-            f"- **k:** `{lr.get('k')}`\n"
-            f"- **Score threshold:** `{lr.get('score_threshold'):.2f}`\n"
-            f"- **Returned docs:** `{len(docs)}`"
+            """
+            <style>
+            /* 🎨 Themed Clear Chat Button (sidebar) */
+            section[data-testid="stSidebar"] button[kind="secondary"]:first-of-type {
+                background: transparent !important;
+                color: #ef4444 !important; /* red tone */
+                border: 2px solid #ef4444 !important;
+                font-weight: 600 !important;
+                border-radius: 0.5rem !important;
+                transition: 0.2s;
+            }
+            section[data-testid="stSidebar"] button[kind="secondary"]:first-of-type:hover {
+                background: #ef4444 !important;
+                color: white !important;
+                transform: translateY(-1px);
+                box-shadow: 0 2px 6px rgba(239,68,68,0.25);
+            }
+            </style>
+            """,
+            unsafe_allow_html=True
         )
 
-        if docs:
-            lines = []
-            for i, doc in enumerate(docs, 1):
-                meta = getattr(doc, "metadata", {}) or {}
-                score = meta.get("score")
-                score_str = f"{score:.3f}" if isinstance(score, (int, float)) else "N/A"
-                raw_source = meta.get("source") or meta.get("path") or meta.get("file_name") or "Unknown source"
-                title = meta.get("title") or str(raw_source).split("/")[-1]
+        # Clear Chat button
+        if st.button("🧹 Clear Chat", help="Erase the entire chat history"):
+            st.session_state["user_prompt_history"].clear()
+            st.session_state["chat_answer_history"].clear()
+            st.session_state["chat_history"].clear()
+            st.session_state["user_input"] = ""
+            store.clear()
+            st.success("✅ Chat history cleared!")
 
-                lines.append(f"{i}. `{title}` — score: `{score_str}`")
-                
-            st.markdown("\n".join(lines))
-        else:
-            st.markdown("_No docuemnts captured for this answer._")
+
+    # Divider style
+    st.markdown("""
+        <style>
+        hr {
+            margin: 0.8rem 0 !important;
+            border-top: 1px solid rgba(0,0,0,0.15);
+        }
+        </style>
+    """, unsafe_allow_html=True)
+
+    st.divider()
+
+    # 2) Retrieval settings
+    with st.expander(" 📚 Retrieval settings", expanded=False):
+        k = st.slider(" Retrieved documents (k)", min_value=2, max_value=10, value=5)
+
+        st.divider()
+
+        # MMR
+        use_mmr = st.toggle("🎯 Use MMR Retrieval", value=True, key="use_mmr")
+
+        st.divider()
+
+        score_threshold = st.slider(
+            "⚖️ Score threshold",
+            min_value=0.0,
+            max_value=1.0,
+            value=0.55,
+            step=0.01,
+            key="score_threshold",
+            help="Drop docuemnts with similarity socre below this value."
+        )
+
+    st.divider()
+
+    # 3) Response / streaming mode
+    with st.expander("⚡ Streaming mode", expanded=False):
+        # 🔁 Streaming mode toggle (stores in session_state["streaming_mode"])
+        st.toggle(
+            "⚡ Streaming mode",
+            value=False,
+            key="streaming_mode",
+            help="When enabled, answers stream token by token."
+        )
+    
+    st.divider()
+
+    # 4) Debug tools
+    with st.expander("🛠️ Debug tools", expanded=False):
+        # Optional debug toggle
+        show_debug = st.toggle("🔍 Show memory contents (dev only)", value=False)
+        if show_debug:
+            st.write(store)
+
+        st.divider()
+
+        # Retrieval debug section
+        show_retrieval_debug = st.toggle(
+            "📊 Show retrieval debug",
+            value=False,
+            key="show_retrieval_debug",
+        )
+        
+        if show_retrieval_debug and "last_retrieval" in st.session_state:
+            lr = st.session_state["last_retrieval"]
+            docs = lr.get("docs", []) or []
+
+            st.markdown("### 📊 Retrieval debug")
+            st.markdown(
+                f"- **Mode:** `{'MMR' if lr.get('use_mmr') else 'similarity'}`\n"
+                f"- **k:** `{lr.get('k')}`\n"
+                f"- **Score threshold:** `{lr.get('score_threshold'):.2f}`\n"
+                f"- **Returned docs:** `{len(docs)}`"
+            )
+
+            if docs:
+                lines = []
+                for i, doc in enumerate(docs, 1):
+                    meta = getattr(doc, "metadata", {}) or {}
+                    score = meta.get("score")
+                    score_str = f"{score:.3f}" if isinstance(score, (int, float)) else "N/A"
+                    raw_source = meta.get("source") or meta.get("path") or meta.get("file_name") or "Unknown source"
+                    title = meta.get("title") or str(raw_source).split("/")[-1]
+
+                    lines.append(f"{i}. `{title}` — score: `{score_str}`")
+                    
+                st.markdown("\n".join(lines))
+            else:
+                st.markdown("_No docuemnts captured for this answer._")
 
 # --- Header + Streaming badge (reads updated streaming_mode) ---
 col_title, col_badge = st.columns([6, 2])
