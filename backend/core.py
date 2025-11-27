@@ -2,15 +2,16 @@ import os
 
 from dotenv import load_dotenv
 
-from langchain_core.tools import retriever
+#from langchain_core.tools import retriever
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from langchain_pinecone import PineconeVectorStore
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.runnables import RunnablePassthrough
+#from langchain_core.runnables import RunnablePassthrough
 from langchain_core.output_parsers import StrOutputParser
 # modern memory helpers
 from langchain_core.chat_history import InMemoryChatMessageHistory
 from langchain_core.runnables.history import RunnableWithMessageHistory
+
 
 load_dotenv()
 
@@ -31,13 +32,19 @@ def filter_docs_by_score(docs, threshold=0.55):
             filtered.append(doc)
     return filtered
 
+# Closure factory to make score filter configurable in filter_docs_by_score
+def make_score_filter(threshold: float):
+    def _filter(docs):
+        return filter_docs_by_score(docs, threshold=threshold)
+    return _filter
+
 
 def get_session_history(session_id: str) -> InMemoryChatMessageHistory:
     if session_id not in store:
         store[session_id] = InMemoryChatMessageHistory()
     return store[session_id]
 
-def _setup_rag(k:int = 5):
+def _setup_rag(k:int = 5, use_mmr: bool = True, score_threshold: float = 0.55):
     """
     Internal helper that builds:
       - llm (with streaming enabled)
@@ -56,17 +63,29 @@ def _setup_rag(k:int = 5):
 
     # 2️⃣ Vector store + retriever
     vectorstore = PineconeVectorStore(index_name=INDEX_NAME, embedding=embeddings)
-    # Maximal Marginal Relevance
-    retriever = vectorstore.as_retriever(
-        search_type="mmr", #smarter, diverse retrieval
-        search_kwargs={
-            "k":k,
-            "fetch_k": max(k * 3, 20), # pull more candidates then filter
-            "lambda_mult": 0.7, # balanace (0.5–0.8 usually best)
-            "include_metadata": True,
-            "include_scores": True,
-        }
+
+    base_kwargs = {
+        "k": k,
+        "include_metadata": True,
+        "include_scores": True,
+    }
+    
+    # Maximal Marginal Relevance OR Vanilla similarity search
+    if use_mmr:
+        retriever = vectorstore.as_retriever(
+            search_type="mmr", #smarter, diverse retrieval
+            search_kwargs={
+                **base_kwargs,
+                "fetch_k": max(k * 3, 20), # pull more candidates then filter
+                "lambda_mult": 0.7, # balanace (0.5–0.8 usually best)
+            }
+        )
+    else:
+        retriever = vectorstore.as_retriever(
+        search_type="similarity", 
+        search_kwargs=base_kwargs
     )
+
 
     # 3️⃣ Simple query rephrase chain (still no history here)
     rephrase_prompt = ChatPromptTemplate.from_template(
@@ -97,7 +116,7 @@ def _setup_rag(k:int = 5):
     rag_chain = (
         {
             # use the *original* question inside the chain
-            "context": (lambda x: x["question"]) | retriever | filter_docs_by_score,
+            "context": (lambda x: x["question"]) | retriever | make_score_filter(score_threshold),
             "question": (lambda x: x["question"]),
             "chat_history": (lambda x: x.get("chat_history", [])),
         }
@@ -115,10 +134,20 @@ def _setup_rag(k:int = 5):
 
     return with_history, retriever, rephrase_chain
 
-def run_llm(query: str, session_id: str, k: int = 5):
+def run_llm(
+    query: str,
+    session_id: str,
+    k: int = 5,
+    use_mmr: bool = True,
+    score_threshold: float = 0.55,
+):
     """Run a retrieval-augmented generation query against your Pinecone index."""
 
-    with_history, retriever, rephrase_chain = _setup_rag(k=k)
+    with_history, retriever, rephrase_chain = _setup_rag(
+        k=k,
+        use_mmr=use_mmr,
+        score_threshold=score_threshold,
+    )
 
     # Use rephrased query for retrieval, but original question for answer
     search_query = rephrase_chain.invoke({"question": query}).strip() or query
@@ -137,7 +166,13 @@ def run_llm(query: str, session_id: str, k: int = 5):
         "source_documents": docs,
     }
 
-def run_llm_stream(query: str, session_id: str, k: int = 5):
+def run_llm_stream(
+    query: str,
+    session_id: str,
+    k: int = 5,
+    use_mmr: bool = True,
+    score_threshold: float = 0.55,
+):
     """
     Streaming version of run_llm.
 
@@ -154,7 +189,11 @@ def run_llm_stream(query: str, session_id: str, k: int = 5):
                 print("\\n\\nSources:", event["source_documents"])
     """
 
-    with_history, retriever, rephrase_chain = _setup_rag(k=k)
+    with_history, retriever, rephrase_chain = _setup_rag(
+        k=k,
+        use_mmr=use_mmr,
+        score_threshold=score_threshold,
+    )
 
     # Use rephrased query for retrieval, but original question for answer
     search_query = rephrase_chain.invoke({"question": query}).strip() or query

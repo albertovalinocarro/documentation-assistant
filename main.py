@@ -104,6 +104,19 @@ with st.sidebar:
     # Retrieval controls
     k = st.slider("📚 Retrieved documents (k)", min_value=2, max_value=10, value=5)
 
+    # MMR
+    use_mmr = st.toggle("🎯 Use MMR Retrieval", value=True, key="use_mmr")
+
+    score_threshold = st.slider(
+        "⚖️ Score threshold",
+        min_value=0.0,
+        max_value=1.0,
+        value=0.55,
+        step=0.01,
+        key="score_threshold",
+        help="Drop docuemnts with similarity socre below this value."
+    )
+
     # 🔁 Streaming mode toggle (stores in session_state["streaming_mode"])
     st.toggle("⚡ Streaming mode", value=False, key="streaming_mode")
 
@@ -342,7 +355,10 @@ if send_clicked and prompt.strip():
     bubble_placeholder = st.empty()
     scroll_placeholder = st.empty()  # used for auto-scroll JS
 
+    # Read curent modes from session_state
     use_streaming = st.session_state.get("streaming_mode", False)
+    use_mmr = st.session_state.get("use_mmr", True)
+    score_threshold = st.session_state.get("score_threshold", 0.55)
 
     # STREAMING MODE
     if use_streaming:
@@ -377,7 +393,13 @@ if send_clicked and prompt.strip():
 
         try:
             # 🚿 Stream chunks and update the bubble progressively
-            for event in run_llm_stream(prompt, st.session_state["session_id"], k=k):
+            for event in run_llm_stream(
+                prompt,
+                st.session_state["session_id"],
+                k=k,
+                use_mmr=use_mmr,
+                score_threshold=score_threshold,
+            ):
                 if event["type"] == "chunk":
                     if first_chunk:
                         typing_placeholder.empty();
@@ -441,7 +463,9 @@ if send_clicked and prompt.strip():
                 response = run_llm(
                     query=prompt,
                     session_id=st.session_state["session_id"],
-                    k=k
+                    k=k,
+                    use_mmr=use_mmr,
+                    score_threshold=score_threshold,
                 )
             
             sources_md = render_sources_markdown(response["source_documents"])
