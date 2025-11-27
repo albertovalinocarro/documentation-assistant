@@ -137,7 +137,6 @@ with st.sidebar:
             store.clear()
             st.success("✅ Chat history cleared!")
 
-
     # Divider style
     st.markdown("""
         <style>
@@ -179,13 +178,28 @@ with st.sidebar:
     st.divider()
 
     # 3) Response / streaming mode
-    with st.expander("⚡ Streaming mode", expanded=False):
+    with st.expander(" 🧪 Response mode", expanded=False):
         # 🔁 Streaming mode toggle (stores in session_state["streaming_mode"])
         st.toggle(
             "⚡ Streaming mode",
             value=False,
             key="streaming_mode",
             help="When enabled, answers stream token by token."
+        )
+
+        st.divider()
+
+        # Answer style/type
+        answer_style = st.selectbox(
+            "Answer style",
+            options=["🧩 Auto", "🌱 Beginner", "🧠 Expert"],
+            index=0,
+            key="answer_style",
+            help=(
+                "Auto: normal behavior. "
+                "Beginner: more step-by-step and explanatory. "
+                "Expert: concise, assumes you're an experienced dev."
+            ),
         )
     
     st.divider()
@@ -442,6 +456,7 @@ if send_clicked and prompt.strip():
     use_streaming = st.session_state.get("streaming_mode", False)
     use_mmr = st.session_state.get("use_mmr", True)
     score_threshold = st.session_state.get("score_threshold", 0.55)
+    answer_style = st.session_state.get("answer_style", "Auto")
 
     # STREAMING MODE
     if use_streaming:
@@ -482,6 +497,7 @@ if send_clicked and prompt.strip():
                 k=k,
                 use_mmr=use_mmr,
                 score_threshold=score_threshold,
+                answer_style=answer_style,
             ):
                 if event["type"] == "chunk":
                     if first_chunk:
@@ -557,6 +573,7 @@ if send_clicked and prompt.strip():
                     k=k,
                     use_mmr=use_mmr,
                     score_threshold=score_threshold,
+                    answer_style=answer_style,
                 )
             
             sources_md = render_sources_markdown(response["source_documents"])

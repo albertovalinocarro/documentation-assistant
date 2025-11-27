@@ -59,13 +59,45 @@ def format_docs_for_prompt(docs):
         lines.append(f"[{i}] (Source: {title})\n{content}")
     return "\n\n".join(lines)
 
+# Map the style and pass it into instructions
+def make_style_instructions(answer_style: str) -> str:
+    """
+    Map an answer_style flag ('🧩 Auto', '🌱 Beginner', '🧠 Expert') to
+    a short instruction string for the prompt.
+    """
+    style = (answer_style or "Auto").lower()
+
+    if style == "beginner":
+        return(
+            "Explain the answer as if to a beginner:\n"
+            "- Use simple, clear language.\n"
+            "- Avoid heavy jargon unless you define it.\n"
+            "- Break the explanation into small, logical steps.\n"
+            "- Add short examples where helpful."
+        )
+    elif style == "expert":
+        return (
+            "Explain the answer for an experienced developer:\n"
+            "- Assume familiarity with Python, async, and LangChain basics.\n"
+            "- Focus on architecture, trade-offs, and important details.\n"
+            "- Be concise and avoid over-explaining fundamentals."
+        )
+    else:
+        # Auto / default: no extra contraints
+        return "Use a balanced, clear explanation appropriate for a developer audience."
+
 def get_session_history(session_id: str) -> InMemoryChatMessageHistory:
     if session_id not in store:
         store[session_id] = InMemoryChatMessageHistory()
     return store[session_id]
 
 
-def _setup_rag(k:int = 5, use_mmr: bool = True, score_threshold: float = 0.55):
+def _setup_rag(
+    k:int = 5,
+    use_mmr: bool = True,
+    score_threshold: float = 0.55,
+    answer_style: str = "Auto",
+):
     """
     Internal helper that builds:
       - llm (with streaming enabled)
@@ -84,6 +116,10 @@ def _setup_rag(k:int = 5, use_mmr: bool = True, score_threshold: float = 0.55):
 
     # 2️⃣ Vector store + retriever
     vectorstore = PineconeVectorStore(index_name=INDEX_NAME, embedding=embeddings)
+
+    # Compute the style instructions
+    style_instructions = make_style_instructions(answer_style)
+
 
     base_kwargs = {
         "k": k,
@@ -133,6 +169,9 @@ def _setup_rag(k:int = 5, use_mmr: bool = True, score_threshold: float = 0.55):
             - Do not invent sources or numbers.
             - If there are N documents in the context, only use numbers in the range [1] to [N].
 
+             Answer style instructions:
+            {style_instructions}
+
             Chat history:
             {chat_history}
 
@@ -152,10 +191,11 @@ def _setup_rag(k:int = 5, use_mmr: bool = True, score_threshold: float = 0.55):
             # use the *original* question inside the chain
             "context": (lambda x: x["question"])
                 | retriever
-                | make_score_filter(score_threshold)
+                | scope_filter
                 | format_docs_for_prompt,
             "question": (lambda x: x["question"]),
             "chat_history": (lambda x: x.get("chat_history", [])),
+            "style_instructions": (lambda x: x.get("style_instructions", "")),
         }
         | prompt
         | llm
@@ -177,6 +217,7 @@ def run_llm(
     k: int = 5,
     use_mmr: bool = True,
     score_threshold: float = 0.55,
+    answer_style: str = "Auto",
 ):
     """Run a retrieval-augmented generation query against your Pinecone index."""
 
@@ -184,14 +225,20 @@ def run_llm(
         k=k,
         use_mmr=use_mmr,
         score_threshold=score_threshold,
+        answer_style=answer_style,
     )
 
     # Use rephrased query for retrieval, but original question for answer
     search_query = rephrase_chain.invoke({"question": query}).strip() or query
 
+    style_instructions = make_style_instructions(answer_style)
+
     # Run it — still using the original question for the answer
     result = with_history.invoke(
-        {"question": query},
+        {
+            "question": query,
+            "style_isntructions": style_instructions
+        },
         config={"configurable": {"session_id": session_id}}
     )
 
@@ -210,6 +257,7 @@ def run_llm_stream(
     k: int = 5,
     use_mmr: bool = True,
     score_threshold: float = 0.55,
+    answer_style: str = "Auto",
 ):
     """
     Streaming version of run_llm.
@@ -231,6 +279,7 @@ def run_llm_stream(
         k=k,
         use_mmr=use_mmr,
         score_threshold=score_threshold,
+        answer_style=answer_style,
     )
 
     # Use rephrased query for retrieval, but original question for answer
@@ -240,11 +289,16 @@ def run_llm_stream(
     docs = retriever.invoke(search_query)
     docs = filter_docs_by_score(docs, threshold=score_threshold)
 
+    style_instructions = make_style_instructions(answer_style)
+
     full_answer = ""
 
     # Stream chunks from the LLM with memory
     for chunk in with_history.stream(
-        {"question": query},
+        {
+            "question": query,
+            "style_instructions": style_instructions,
+        },
         config={"configurable": {"session_id": session_id}}
     ):
         # chunk is an AIMessageChunk; grab its text content
