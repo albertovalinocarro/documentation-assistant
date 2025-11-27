@@ -157,7 +157,12 @@ with st.sidebar:
         st.divider()
 
         # MMR
-        use_mmr = st.toggle("🎯 Use MMR Retrieval", value=True, key="use_mmr")
+        use_mmr = st.toggle(
+            "🎯 Use MMR Retrieval",
+            value=True,
+            key="use_mmr",
+            help="Maximal Marginal Relevance, smarter and diverse retrieval.",
+        )
 
         st.divider()
 
@@ -353,20 +358,27 @@ def render_sources_markdown(docs) -> str:
     """
     Build a small markdown list of sources from the retrieved documents.
 
-    - Uses metadata["title"] when available.
-    - Otherwise falls back to the tail of metadata["source"].
-    - If we have a URL (metadata["url"] or an http(s) source), render as a clickable link.
+    Each line is numbered [i] so it matches the inline citations.
     """
+
+    if not docs:
+        return "No sources found"
+
     lines = []
     seen = set()
 
     for idx, doc in enumerate(docs, 1):
         meta = getattr(doc, "metadata", {}) or {}
 
-        raw_source = meta.get("source") or meta.get("path") or meta.get("file_name") or "Unknown source"
+        raw_source = (
+            meta.get("source")
+            or meta.get("path")
+            or meta.get("file_name")
+            or "Unknown source"
+        )
         title = meta.get("title") or str(raw_source).split("/")[-1]
-        url = meta.get("url")
 
+        url = meta.get("url")
         # If no explicit url but source look like URl, use it
         if not url and isinstance(raw_source, str) and raw_source.startswith(("http://", "https://")):
             url = raw_source
@@ -376,10 +388,11 @@ def render_sources_markdown(docs) -> str:
             continue
         seen.add(key)
 
+        # Build markdown line
         if url:
-            line = f"- [{title}]({url})"
+            line = f"[{idx}] [{title}]({url})"
         else:
-            line = f"- `{title}`"
+            line = f"[{idx}] `{title}`"
 
         lines.append(line)
 

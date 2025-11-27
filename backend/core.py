@@ -20,7 +20,9 @@ INDEX_NAME = os.getenv("PINECONE_INDEX_NAME", "lc-doc-helper-index")
 # Simple in memory store
 store = {}
 
-# Helper
+# HELPERS
+
+# Only keep docuemnts with high similarity
 def filter_docs_by_score(docs, threshold=0.55):
     """
     Keep only docuemnts with similarities >= threshold.
@@ -38,11 +40,30 @@ def make_score_filter(threshold: float):
         return filter_docs_by_score(docs, threshold=threshold)
     return _filter
 
+# Formatter function
+def format_docs_for_prompt(docs):
+    """
+     Turn a list of Documents into a numbered context string:
+
+    [1] content...
+    [2] content...
+
+    This is what the model sees as {context}.
+    """
+    lines = []
+    for i, doc in enumerate(docs, 1):
+        meta = getattr(doc, "metadata", {}) or {}
+        title = meta.get("title") or meta.get("source") or f"Document {i}"
+        # Truncate if needed
+        content = doc.page_content
+        lines.append(f"[{i}] (Source: {title})\n{content}")
+    return "\n\n".join(lines)
 
 def get_session_history(session_id: str) -> InMemoryChatMessageHistory:
     if session_id not in store:
         store[session_id] = InMemoryChatMessageHistory()
     return store[session_id]
+
 
 def _setup_rag(k:int = 5, use_mmr: bool = True, score_threshold: float = 0.55):
     """
@@ -101,6 +122,17 @@ def _setup_rag(k:int = 5, use_mmr: bool = True, score_threshold: float = 0.55):
         """
             You are a helpful assistant that answers questions using the provided context.
 
+            The context documents are numbered like [1], [2], [3], etc.
+            When you use information from a document, add an inline citation
+            using its number, for example: [1] or [2][3].
+
+            Rules:
+            - Only use citation numbers that appear in the context.
+            - If a sentence is supported by multiple documents, you can cite multiple numbers: [1][2].
+            - If you answer something that is general knowledge and not clearly in the context, you may omit citations.
+            - Do not invent sources or numbers.
+            - If there are N documents in the context, only use numbers in the range [1] to [N].
+
             Chat history:
             {chat_history}
 
@@ -113,10 +145,15 @@ def _setup_rag(k:int = 5, use_mmr: bool = True, score_threshold: float = 0.55):
     )
 
     # 5️⃣ Build the retrieval-augmented chain (LCEL)
+    scope_filter = make_score_filter(score_threshold)
+
     rag_chain = (
         {
             # use the *original* question inside the chain
-            "context": (lambda x: x["question"]) | retriever | make_score_filter(score_threshold),
+            "context": (lambda x: x["question"])
+                | retriever
+                | make_score_filter(score_threshold)
+                | format_docs_for_prompt,
             "question": (lambda x: x["question"]),
             "chat_history": (lambda x: x.get("chat_history", [])),
         }
@@ -160,6 +197,7 @@ def run_llm(
 
     # Get docs separately for source display, using the rephrased query
     docs = retriever.invoke(search_query)
+    docs = filter_docs_by_score(docs, threshold=score_threshold)
 
     return {
         "answer": result.content,   # result is an AIMessage
@@ -200,6 +238,7 @@ def run_llm_stream(
 
     # Fetch docs up-front so we can return them at the end
     docs = retriever.invoke(search_query)
+    docs = filter_docs_by_score(docs, threshold=score_threshold)
 
     full_answer = ""
 
