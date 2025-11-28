@@ -62,7 +62,7 @@ def format_docs_for_prompt(docs):
 # Map the style and pass it into instructions
 def make_style_instructions(answer_style: str) -> str:
     """
-    Map an answer_style flag ('🧩 Auto', '🌱 Beginner', '🧠 Expert') to
+    Map an answer_style flag ('Auto', 'Beginner', 'Expert') to
     a short instruction string for the prompt.
     """
     style = (answer_style or "Auto").lower()

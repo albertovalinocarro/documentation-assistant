@@ -456,7 +456,14 @@ if send_clicked and prompt.strip():
     use_streaming = st.session_state.get("streaming_mode", False)
     use_mmr = st.session_state.get("use_mmr", True)
     score_threshold = st.session_state.get("score_threshold", 0.55)
-    answer_style = st.session_state.get("answer_style", "Auto")
+
+    answer_style_label = st.session_state.get("answer_style_label", "🧩 Auto")
+    style_map = {
+        "🧩 Auto": "Auto",
+        "🌱 Beginner": "Beginner",
+        "🧠 Expert": "Expert",
+    }
+    answer_style = style_map.get(answer_style_label, "Auto")
 
     # STREAMING MODE
     if use_streaming:
