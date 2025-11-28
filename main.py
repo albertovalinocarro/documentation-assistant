@@ -174,6 +174,15 @@ with st.sidebar:
             key="score_threshold",
             help="Drop docuemnts with similarity socre below this value."
         )
+        
+        st.divider()
+
+        use_rag = st.toggle(
+            "🧠 Use retrieval (RAG)",
+            value=True,
+            key="use_rag",
+            help="Turn off to answer using only the base model (no docs).",
+        )
 
     st.divider()
 
@@ -308,6 +317,32 @@ with col_badge:
             box-shadow: 0 1px 3px rgba(15,23,42,0.08);
         ">
             {label}
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+     # Mode chip: RAG vs LLM-only
+    use_rag = st.session_state.get("use_rag", True)
+    mode_label = "🧠 RAG mode" if use_rag else "🧪 LLM-only"
+    mode_bg = "#dbeafe" if use_rag else "#fee2e2"
+    mode_fg = "#1d4ed8" if use_rag else "#b91c1c"
+
+    st.markdown(
+        f"""
+        <div style="
+            margin-top: 0.4rem;
+            display: inline-flex;
+            align-items: center;
+            padding: 0.2rem 0.6rem;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 600;
+            background: {mode_bg};
+            color: {mode_fg};
+            border: 1px solid rgba(15,23,42,0.06);
+        ">
+            {mode_label}
         </div>
         """,
         unsafe_allow_html=True
@@ -489,7 +524,7 @@ if send_clicked and prompt.strip():
     use_streaming = st.session_state.get("streaming_mode", False)
     use_mmr = st.session_state.get("use_mmr", True)
     score_threshold = st.session_state.get("score_threshold", 0.55)
-
+    use_rag = st.session_state.get("use_rag", True)
     answer_style_label = st.session_state.get("answer_style_label", "🧩 Auto")
     style_map = {
         "🧩 Auto": "Auto",
@@ -538,6 +573,7 @@ if send_clicked and prompt.strip():
                 use_mmr=use_mmr,
                 score_threshold=score_threshold,
                 answer_style=answer_style,
+                use_rag=use_rag,
             ):
                 if event["type"] == "chunk":
                     if first_chunk:
@@ -614,6 +650,7 @@ if send_clicked and prompt.strip():
                     use_mmr=use_mmr,
                     score_threshold=score_threshold,
                     answer_style=answer_style,
+                    use_rag=use_rag,
                 )
             
             sources_md = render_sources_markdown(response["source_documents"])
