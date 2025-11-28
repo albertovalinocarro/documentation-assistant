@@ -2,7 +2,7 @@ from typing import Set
 from dotenv import load_dotenv
 import streamlit as st
 import streamlit.components.v1 as components
-from backend.core import run_llm, run_llm_stream, store
+from backend.core import run_llm, run_llm_stream, store, evaluate_answer_with_docs
 
 load_dotenv()
 
@@ -178,7 +178,7 @@ with st.sidebar:
     st.divider()
 
     # 3) Response / streaming mode
-    with st.expander(" 🧪 Response mode", expanded=False):
+    with st.expander(" 🚀 Response mode", expanded=False):
         # 🔁 Streaming mode toggle (stores in session_state["streaming_mode"])
         st.toggle(
             "⚡ Streaming mode",
@@ -219,7 +219,7 @@ with st.sidebar:
             value=False,
             key="show_retrieval_debug",
         )
-        
+
         if show_retrieval_debug and "last_retrieval" in st.session_state:
             lr = st.session_state["last_retrieval"]
             docs = lr.get("docs", []) or []
@@ -238,14 +238,47 @@ with st.sidebar:
                     meta = getattr(doc, "metadata", {}) or {}
                     score = meta.get("score")
                     score_str = f"{score:.3f}" if isinstance(score, (int, float)) else "N/A"
-                    raw_source = meta.get("source") or meta.get("path") or meta.get("file_name") or "Unknown source"
+                    raw_source = (
+                        meta.get("source")
+                        or meta.get("path")
+                        or meta.get("file_name")
+                        or "Unknown source"
+                    )
                     title = meta.get("title") or str(raw_source).split("/")[-1]
 
                     lines.append(f"{i}. `{title}` — score: `{score_str}`")
-                    
+
                 st.markdown("\n".join(lines))
             else:
-                st.markdown("_No docuemnts captured for this answer._")
+                st.markdown("_No documents captured for this answer._")
+
+        st.divider()
+
+        # 🧪 Answer quality evaluation
+        if st.button("🧪 Evaluate last answer", key="eval_last_answer"):
+            # 1️⃣ Make sure we actually have retrieval info
+            lr = st.session_state.get("last_retrieval")
+            if not lr:
+                st.warning("No retrieval data available yet. Ask a question first.")
+            elif not st.session_state.get("chat_answer_history"):
+                st.warning("No assistant answers yet to evaluate.")
+            else:
+                docs = lr.get("docs", []) or []
+                last_answer_full = st.session_state["chat_answer_history"][-1]
+
+                # Strip the Sources section so the evaluator focuses on the main answer text
+                answer_body = last_answer_full.split("**Sources:**")[0].strip()
+
+                with st.spinner("Evaluating answer quality..."):
+                    eval_text = evaluate_answer_with_docs(answer_body, docs)
+
+                st.session_state["last_eval"] = eval_text
+
+        # Show last evaluation if available (outside, so it persists even if debug toggle off)
+        if "last_eval" in st.session_state:
+            st.markdown("#### 🧪 Answer quality")
+            st.markdown(st.session_state["last_eval"])
+
 
 # --- Header + Streaming badge (reads updated streaming_mode) ---
 col_title, col_badge = st.columns([6, 2])
