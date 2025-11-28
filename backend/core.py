@@ -86,6 +86,81 @@ def make_style_instructions(answer_style: str) -> str:
         # Auto / default: no extra contraints
         return "Use a balanced, clear explanation appropriate for a developer audience."
 
+# Trims docs into a compact text block
+def summarize_docs_for_eval(docs, max_chars: int = 4000) -> str:
+    """
+    Build a compact textual summary of the retrieved documents for evaluation.
+    We keep it simple: numbered snippets, truncated to max_chars.
+    """
+    parts = []
+    used = 0
+
+    for i, doc in enumerate(docs, 1):
+        meta = getattr(doc, "metadata", {}) or {}
+        title = meta.get("title") or meta.get("source") or f"Docuemnt {i}"
+        content = (doc.page_content or "").strip()
+
+        snippet = f"[{i}] {title}\n{content}\n"
+        if used + len(snippet) > max_chars:
+            # Truncate the last snippet if needed
+            remaining = max_chars - used
+            if remaining <= 0:
+                break
+            snippet = snippet[:remaining]
+            parts.append(snippet)
+            break
+
+        parts.append(snippet)
+        used += len(snippet)
+    return "\n\n".join(parts) if parts else "No documents available." 
+
+# Calls the LLM to rate groundedness & clarity
+def evaluate_answer_with_docs(answer: str, docs) -> str:
+    """
+    Use an LLM to give a tiny qualitative evaluation of an answer
+    given the retrieved documents.
+
+    Returns a short markdown string with scores & notes.
+    """
+    #  Reuse the same model family; non-streaming is fine here
+    eval_llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+
+    docs_block = summarize_docs_for_eval(docs)
+
+    prompt_text = f"""
+        You are evaluating the quality of an assistant's answer against a set of reference documents.
+
+        Please:
+        1. Rate **groundedness** (how well the answer sticks to the documents) from 1 to 5.
+        2. Rate **clarity** (how clear and useful the explanation is for a developer) from 1 to 5.
+        3. Give 1–3 short bullet points of feedback.
+
+        Be concise. Respond in markdown using this structure:
+
+        Groundedness: X/5  
+        Clarity: Y/5  
+
+        Notes:
+        - ...
+
+        ---
+
+        # Reference documents
+
+        {docs_block}
+
+        ---
+
+        # Assistant answer
+
+        {answer}
+    """
+
+    result = eval_llm.invoke(prompt_text)
+    # We expect markdown text we can show directly
+    return getattr(result, "content", str(result))
+
+# Get session history
 def get_session_history(session_id: str) -> InMemoryChatMessageHistory:
     if session_id not in store:
         store[session_id] = InMemoryChatMessageHistory()
@@ -218,9 +293,64 @@ def run_llm(
     use_mmr: bool = True,
     score_threshold: float = 0.55,
     answer_style: str = "Auto",
+    use_rag: bool = True,
 ):
-    """Run a retrieval-augmented generation query against your Pinecone index."""
 
+    if not use_rag:
+        #  LLM-only mode: no retrieval, no sources
+        llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+        style_instructions = make_style_instructions(answer_style)
+
+        no_rag_prompt = ChatPromptTemplate.from_template(
+            """
+            You are a helpful assistant for developers.
+
+            Answer the question clearly and accurately.
+            Use the style instructions below to adapt your tone and level of detail.
+
+            Answer style instructions:
+            {style_instructions}
+
+            Chat history:
+            {chat_history}
+
+            Question: {question}
+            Answer:
+            """
+        )
+
+        base_chain = (
+            {
+                "question": (lambda x: x["question"]),
+                "chat_history": (lambda x: x.get("chat_history", [])),
+                "style_instructions": (lambda x: x.get("style_instructions", "")),
+            }
+            | no_rag_prompt
+            | llm
+        )
+
+        with_history = RunnableWithMessageHistory(
+            base_chain,
+            get_session_history,
+            input_messages_key="question",
+            history_messages_key="chat_history",
+        )
+
+        result = with_history.invoke(
+            {
+                "question": query,
+                "style_instructions": style_instructions,
+            },
+            config={"configurable": {"session_id": session_id}},
+        )
+
+        return {
+            "answer": result.content,
+            "source_documents": [],  # no docs in LLM-only mode
+        }
+
+
+     # RAG path
     with_history, retriever, rephrase_chain = _setup_rag(
         k=k,
         use_mmr=use_mmr,
@@ -258,22 +388,70 @@ def run_llm_stream(
     use_mmr: bool = True,
     score_threshold: float = 0.55,
     answer_style: str = "Auto",
+    use_rag: bool = True,
 ):
-    """
-    Streaming version of run_llm.
+    if not use_rag:
+        llm = ChatOpenAI(model="gpt-4o-mini", temperature=0, streaming=True)
+        style_instructions = make_style_instructions(answer_style)
 
-    This is a generator that yields events of two types:
+        no_rag_prompt = ChatPromptTemplate.from_template(
+            """
+            You are a helpful assistant for developers.
 
-      {"type": "chunk", "content": "..."}       # partial model output
-      {"type": "end", "answer": "...", "source_documents": [...]}  # final payload
+            Answer the question clearly and accurately.
+            Use the style instructions below to adapt your tone and level of detail.
 
-    Example future usage (e.g. in Streamlit):
-        for event in run_llm_stream("Explain LCEL", "demo123"):
-            if event["type"] == "chunk":
-                print(event["content"], end="", flush=True)
-            elif event["type"] == "end":
-                print("\\n\\nSources:", event["source_documents"])
-    """
+            Answer style instructions:
+            {style_instructions}
+
+            Chat history:
+            {chat_history}
+
+            Question: {question}
+            Answer:
+            """
+        )
+
+        base_chain = (
+            {
+                "question": (lambda x: x["question"]),
+                "chat_history": (lambda x: x.get("chat_history", [])),
+                "style_instructions": (lambda x: x.get("style_instructions", "")),
+            }
+            | no_rag_prompt
+            | llm
+        )
+
+        with_history = RunnableWithMessageHistory(
+            base_chain,
+            get_session_history,
+            input_messages_key="question",
+            history_messages_key="chat_history",
+        )
+
+        full_answer = ""
+
+        for chunk in with_history.stream(
+            {
+                "question": query,
+                "style_instructions": style_instructions,
+            },
+            config={"configurable": {"session_id": session_id}},
+        ):
+            text = getattr(chunk, "content", "") or ""
+            if not text:
+                continue
+
+            full_answer += text
+            yield {"type": "chunk", "content": text}
+
+        # end event with empty docs
+        yield {
+            "type": "end",
+            "answer": full_answer,
+            "source_documents": [],
+        }
+        return
 
     with_history, retriever, rephrase_chain = _setup_rag(
         k=k,

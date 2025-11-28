@@ -2,7 +2,7 @@ from typing import Set
 from dotenv import load_dotenv
 import streamlit as st
 import streamlit.components.v1 as components
-from backend.core import run_llm, run_llm_stream, store
+from backend.core import run_llm, run_llm_stream, store, evaluate_answer_with_docs
 
 load_dotenv()
 
@@ -174,11 +174,20 @@ with st.sidebar:
             key="score_threshold",
             help="Drop docuemnts with similarity socre below this value."
         )
+        
+        st.divider()
+
+        use_rag = st.toggle(
+            "🧠 Use retrieval (RAG)",
+            value=True,
+            key="use_rag",
+            help="Turn off to answer using only the base model (no docs).",
+        )
 
     st.divider()
 
     # 3) Response / streaming mode
-    with st.expander(" 🧪 Response mode", expanded=False):
+    with st.expander(" 🚀 Response mode", expanded=False):
         # 🔁 Streaming mode toggle (stores in session_state["streaming_mode"])
         st.toggle(
             "⚡ Streaming mode",
@@ -219,7 +228,7 @@ with st.sidebar:
             value=False,
             key="show_retrieval_debug",
         )
-        
+
         if show_retrieval_debug and "last_retrieval" in st.session_state:
             lr = st.session_state["last_retrieval"]
             docs = lr.get("docs", []) or []
@@ -238,14 +247,47 @@ with st.sidebar:
                     meta = getattr(doc, "metadata", {}) or {}
                     score = meta.get("score")
                     score_str = f"{score:.3f}" if isinstance(score, (int, float)) else "N/A"
-                    raw_source = meta.get("source") or meta.get("path") or meta.get("file_name") or "Unknown source"
+                    raw_source = (
+                        meta.get("source")
+                        or meta.get("path")
+                        or meta.get("file_name")
+                        or "Unknown source"
+                    )
                     title = meta.get("title") or str(raw_source).split("/")[-1]
 
                     lines.append(f"{i}. `{title}` — score: `{score_str}`")
-                    
+
                 st.markdown("\n".join(lines))
             else:
-                st.markdown("_No docuemnts captured for this answer._")
+                st.markdown("_No documents captured for this answer._")
+
+        st.divider()
+
+        # 🧪 Answer quality evaluation
+        if st.button("🧪 Evaluate last answer", key="eval_last_answer"):
+            # 1️⃣ Make sure we actually have retrieval info
+            lr = st.session_state.get("last_retrieval")
+            if not lr:
+                st.warning("No retrieval data available yet. Ask a question first.")
+            elif not st.session_state.get("chat_answer_history"):
+                st.warning("No assistant answers yet to evaluate.")
+            else:
+                docs = lr.get("docs", []) or []
+                last_answer_full = st.session_state["chat_answer_history"][-1]
+
+                # Strip the Sources section so the evaluator focuses on the main answer text
+                answer_body = last_answer_full.split("**Sources:**")[0].strip()
+
+                with st.spinner("Evaluating answer quality..."):
+                    eval_text = evaluate_answer_with_docs(answer_body, docs)
+
+                st.session_state["last_eval"] = eval_text
+
+        # Show last evaluation if available (outside, so it persists even if debug toggle off)
+        if "last_eval" in st.session_state:
+            st.markdown("#### 🧪 Answer quality")
+            st.markdown(st.session_state["last_eval"])
+
 
 # --- Header + Streaming badge (reads updated streaming_mode) ---
 col_title, col_badge = st.columns([6, 2])
@@ -275,6 +317,32 @@ with col_badge:
             box-shadow: 0 1px 3px rgba(15,23,42,0.08);
         ">
             {label}
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+     # Mode chip: RAG vs LLM-only
+    use_rag = st.session_state.get("use_rag", True)
+    mode_label = "🧠 RAG mode" if use_rag else "🧪 LLM-only"
+    mode_bg = "#dbeafe" if use_rag else "#fee2e2"
+    mode_fg = "#1d4ed8" if use_rag else "#b91c1c"
+
+    st.markdown(
+        f"""
+        <div style="
+            margin-top: 0.4rem;
+            display: inline-flex;
+            align-items: center;
+            padding: 0.2rem 0.6rem;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 600;
+            background: {mode_bg};
+            color: {mode_fg};
+            border: 1px solid rgba(15,23,42,0.06);
+        ">
+            {mode_label}
         </div>
         """,
         unsafe_allow_html=True
@@ -456,7 +524,7 @@ if send_clicked and prompt.strip():
     use_streaming = st.session_state.get("streaming_mode", False)
     use_mmr = st.session_state.get("use_mmr", True)
     score_threshold = st.session_state.get("score_threshold", 0.55)
-
+    use_rag = st.session_state.get("use_rag", True)
     answer_style_label = st.session_state.get("answer_style_label", "🧩 Auto")
     style_map = {
         "🧩 Auto": "Auto",
@@ -505,6 +573,7 @@ if send_clicked and prompt.strip():
                 use_mmr=use_mmr,
                 score_threshold=score_threshold,
                 answer_style=answer_style,
+                use_rag=use_rag,
             ):
                 if event["type"] == "chunk":
                     if first_chunk:
@@ -581,6 +650,7 @@ if send_clicked and prompt.strip():
                     use_mmr=use_mmr,
                     score_threshold=score_threshold,
                     answer_style=answer_style,
+                    use_rag=use_rag,
                 )
             
             sources_md = render_sources_markdown(response["source_documents"])
