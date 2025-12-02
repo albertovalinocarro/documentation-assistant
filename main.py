@@ -198,6 +198,21 @@ with st.sidebar:
 
         st.divider()
 
+         # Chat mode
+        chat_mode = st.selectbox(
+            "💡 Chat mode",
+            options=["Docs Tutor", "Code Assistant", "Debug Doctor"],
+            index=0,
+            key="chat_mode",
+            help=(
+                "Docs Tutor: step-by-step explanations.\n"
+                "Code Assistant: concise, code-focused answers.\n"
+                "Debug Doctor: focus on reading stack traces and fixing errors."
+            ),
+        )
+
+        st.divider()
+
         # Answer style/type
         answer_style = st.selectbox(
             "Answer style",
@@ -520,11 +535,16 @@ if send_clicked and prompt.strip():
     bubble_placeholder = st.empty()
     scroll_placeholder = st.empty()  # used for auto-scroll JS
 
-    # Read curent modes from session_state
+    # Read current modes from session_state
     use_streaming = st.session_state.get("streaming_mode", False)
     use_mmr = st.session_state.get("use_mmr", True)
     score_threshold = st.session_state.get("score_threshold", 0.55)
     use_rag = st.session_state.get("use_rag", True)
+
+    # Read chat mode
+    chat_mode = st.session_state.get("chat_mode", "Docs Tutor")
+
+    # Use the correct key for answer style
     answer_style_label = st.session_state.get("answer_style_label", "🧩 Auto")
     style_map = {
         "🧩 Auto": "Auto",
@@ -574,6 +594,7 @@ if send_clicked and prompt.strip():
                 score_threshold=score_threshold,
                 answer_style=answer_style,
                 use_rag=use_rag,
+                mode=chat_mode,
             ):
                 if event["type"] == "chunk":
                     if first_chunk:
@@ -651,6 +672,7 @@ if send_clicked and prompt.strip():
                     score_threshold=score_threshold,
                     answer_style=answer_style,
                     use_rag=use_rag,
+                    mode=chat_mode,
                 )
             
             sources_md = render_sources_markdown(response["source_documents"])
