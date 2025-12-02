@@ -2,7 +2,13 @@ from typing import Set
 from dotenv import load_dotenv
 import streamlit as st
 import streamlit.components.v1 as components
-from backend.core import run_llm, run_llm_stream, store, evaluate_answer_with_docs
+from backend.core import (
+    run_llm,
+    run_llm_stream,
+    store,
+    evaluate_answer_with_docs,
+    register_user_texts,
+)
 
 load_dotenv()
 
@@ -226,6 +232,60 @@ with st.sidebar:
             ),
         )
     
+    st.divider()
+
+    # ---  My documents (upload) ---
+    with st.expander("📂 My documents (upload)", expanded=False):
+        uploaded_files = st.file_uploader(
+            "Upload your own text/markdown files",
+            type=["txt", "md", "py"],
+            accept_multiple_files=True,
+            key="user_docs_uploader",
+            help="These files are only stored in memory for this session.",
+        )
+
+        if uploaded_files:
+            st.markdown(
+                "_Files are not persisted; they live only in memory for this session._"
+            )
+
+            # Prepare texts + metadata for registration
+            texts_with_meta = []
+            for f in uploaded_files:
+                try:
+                    raw_bytes = f.read()
+                except Exception:
+                    raw_bytes = b""
+
+                try:
+                    text = raw_bytes.decode("utf-8", errors="ignore")
+                except Exception:
+                    # file-like objects may already yield str in some envs
+                    text = str(raw_bytes)
+
+                if not text.strip():
+                    continue
+
+                meta = {
+                    "source": f.name,
+                    "uploaded_file_name": f.name,
+                    "collection": "user_uploads",
+                }
+                texts_with_meta.append((text, meta))
+
+            if texts_with_meta and st.button(
+                "Index uploaded files",
+                key="index_user_docs_button",
+                type="primary",
+            ):
+                count = register_user_texts(
+                    session_id=st.session_state["session_id"],
+                    texts_with_meta=texts_with_meta,
+                )
+                st.success(f"Indexed {count} document chunks from your uploads.")
+        else:
+            st.caption("No files selected yet.")
+
     st.divider()
 
     # 4) Debug tools

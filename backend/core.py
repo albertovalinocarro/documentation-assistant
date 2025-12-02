@@ -2,6 +2,8 @@ import os
 
 from dotenv import load_dotenv
 
+from typing import Dict, List, Tuple, Any
+from langchain_core.documents import Document
 #from langchain_core.tools import retriever
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from langchain_pinecone import PineconeVectorStore
@@ -44,9 +46,10 @@ INDEX_NAME = os.getenv("PINECONE_INDEX_NAME", "lc-doc-helper-index")
 
 # Simple in memory store
 store = {}
+# Simple in-memory store for user-uploaded documents and their embeddings
+user_docs_store: Dict[str, Dict[str, Any]] = {}
 
 # HELPERS
-
 # Only keep docuemnts with high similarity
 def filter_docs_by_score(docs, threshold=0.55):
     """
@@ -194,13 +197,132 @@ def evaluate_answer_with_docs(answer: str, docs) -> str:
     # We expect markdown text we can show directly
     return getattr(result, "content", str(result))
 
+# Helper for Singleton embeddings for uploads
+def _get_upload_enbeddings():
+    """
+    Singleton embeddings model for user uploads.
+    We reuse the same OpenAI embeddings model each time.
+    """
+    global _ipload_embeddings
+    try:
+        return _upload_embeddings
+    except NameError:
+        _upload_embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+        return _upload_embeddings
+
+# Helper Function to register user texts
+def register_user_texts(session_id: str, texts_with_meta: List[Tuple[str, dict]]) -> int:
+    """
+    Register user-provided texts for a given session.
+
+    Args:
+        session_id: chat/session id string.
+        texts_with_meta: list of (text, metadata_dict).
+
+    Returns:
+        Number of Document objects added.
+    """
+    if not texts_with_meta:
+        return 0
+    
+    embeddings = _get_upload_embeddings()
+    docs: List[Document] = []
+
+    for text, meta in texts_with_meta:
+        if not text:
+            continue
+
+        # normalize metadata to dict
+        meta = dict(dict(meta or {}))
+        meta.setdefault("colelction", "user_uploads")
+
+        docs.append(Document(page_content=text, metadata=meta))
+
+    if not docs:
+        return 0
+
+    # Compute embeddings for each document
+    vectors = embeddings.embed_documents([d.page_content for d in docs])
+
+    # Bucket per session
+    bucket = user_docs_store.setdefault(session_id, {"docs": [], "vectors": []})
+    bucket["docs"].extend(docs)
+    bucket["vectors"].extend(vectors)
+
+    return len(docs)
+
+# Helper to get the user docs for a session
+def get_user_docs(session_id: str) -> List[Document]:
+    """
+    Get the user docs for a given session.
+    """
+    return user_docs_store.get(session_id, {}).get("docs", [])
+
+def _cosine_similarity(vec_a, vec_b) -> float:
+    """Compute cosine similarity between two 1D lists of floats."""
+    if not vec_a or not vec_b:
+        return 0.0
+
+    dot = 0.0
+    norm_a = 0.0
+    norm_b = 0.0
+
+    # assume equal length
+    for a, b in zip(vec_a, vec_b):
+        dot += a * b
+        norm_a += a * a
+        norm_b += b * b
+
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+
+    return dot / ((norm_a ** 0.5) * (norm_b ** 0.5))
+
+# Retrieval function
+def retrieve_user_docs(session_id: str, query: str, k: int = 5) -> List[Document]:
+    """
+    Retrieve up to k user-uploaded documents most similar to the query.
+
+    This is a simple cosine-similarity search over in-memory embeddings.
+    """
+    bucket = user_docs_store.get(session_id, {})
+    if not bucket:
+        return []
+
+    docs: List[Document] = bucket.get("docs", [])
+    vectors = bucket.get("vectors", [])
+
+    if not docs or not vectors:
+        return []
+
+    embeddings = _get_upload_enbeddings()
+    qvec = embeddings.embed_query(query)
+
+    scored: List[Tuple[float, Document]] = []
+    for doc, vec in zip(docs, vectors):
+        score = _cosine_similarity(qvec, vec)
+        scored.append((score, doc))
+    
+    # high core = more similar
+    scored.sort(key=lambda x: x[0], reverse=True)
+    top = scored[:k]
+
+    # Attach similarity score into metadata for easier display later
+    results: List[Document] = []
+    for score, doc in top:
+        meta = dict(doc.metadata)
+        meta["score"] = float(score)
+        results.append(Document(page_content=doc.page_content, metadata=meta))
+
+    return results
+
 # Get session history
 def get_session_history(session_id: str) -> InMemoryChatMessageHistory:
     if session_id not in store:
         store[session_id] = InMemoryChatMessageHistory()
     return store[session_id]
 
-
+# ------ Main functions -------
 def _setup_rag(
     k:int = 5,
     use_mmr: bool = True,
