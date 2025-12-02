@@ -365,6 +365,84 @@ with col_badge:
 
 st.divider()
 
+# ---  Model context inspector ---
+with st.expander("🧠 Model contect inspector", expanded=False):
+        lr = st.session_state.get("last_retrieval")
+
+        if not lr:
+            st.markdown(
+                "_No recent answer yet. Ask a question and I'll show you what I used as context here._"
+            )
+        else:
+            # Settings snapshot
+            st.markdown("#### ⚙️ Settings snapshot")
+
+            col_left, col_right = st.columns(2)
+
+            with col_left:
+                st.markdown(f"- **Use RAG:** `{lr.get('use_rag', True)}`")
+                st.markdown(f"- **Answer style:** `{lr.get('answer_style', 'Auto')}`")
+                st.markdown(f"- **Chat mode:** `{lr.get('mode', 'Docs Tutor')}`")
+
+            with col_right:
+                st.markdown(f"- **k (top docs):** `{lr.get('k')}`")
+                st.markdown(f"- **MMR enabled:** `{lr.get('use_mmr')}`")
+                st.markdown(f"- **Score threshold:** `{lr.get('score_threshold')}`")
+
+            # Last question
+            question = lr.get("question")
+            if question:
+                st.markdown("#### ❓ Last question")
+                st.markdown(f"> {question}")
+
+            # Recent chat snapshot
+            st.markdown("#### 💬 Recent chat (last 5 messages)")
+            history = st.session_state.get("chat_history", [])
+            if not history:
+                st.markdown("_No chat history yet._")
+            else:
+                for role, content in history[-5:]:
+                    label = "👤 You" if role == "user" else "🤖 Assistant"
+                    preview = content.strip()
+                    if len(preview) > 160:
+                        preview = preview[:160] + "..."
+                    st.markdown(f"- **{label}:** {preview}")
+
+            # Retrieved docs snapshot
+            st.markdown("#### 📄 Retrieved docs")
+            docs = lr.get("docs") or []
+            if not docs:
+                st.markdown("_No docuemnts were retrieved for the last answer._")
+            else:
+                for i, doc in enumerate(docs, 1):
+                    meta = getattr(docs, "metadata", {}) or {}
+                    score = meta.get("score")
+                    score_str = (
+                        f"{score:.3f}" if isinstance(score, (int, float)) else "N/A"
+                    )
+                    raw_source = (
+                        meta.get("source")
+                        or meta.get("path")
+                        or meta.get("file_name")
+                        or "Unknown source"
+                    )
+                    title = meta.get("title") or str(raw_source).split("/")[-1]
+
+                    snippet = getattr(doc, "page_content", "") or ""
+                    snippet = snippet.strip().replace("\n", " ")
+                    if len(snippet) > 260:
+                        snippet = snippet[:260] + "..."
+
+                    st.markdown(
+                    f"**[{i}] {title}**  \n"
+                    f"Score: `{score_str}`  \n"
+                    f"_Source_: `{raw_source}`"
+                    )
+                    st.markdown(f"> {snippet}")
+                    st.markdown("---")
+
+st.divider()
+
 # --- 💬 Main chat area ---
 with st.container():
     if st.session_state.get("clear_input", False):
@@ -626,11 +704,15 @@ if send_clicked and prompt.strip():
             st.session_state["chat_answer_history"].append(full_answer_with_sources)
             st.session_state["chat_history"].append(("ai", full_answer_with_sources))
 
-            # Store retrieval info for debug panel
+            # Store retrieval info for context inspector / debug panel
             st.session_state["last_retrieval"] = {
+                "question": prompt,
+                "use_rag": use_rag,
                 "use_mmr": use_mmr,
                 "score_threshold": score_threshold,
                 "k": k,
+                "answer_Style": answer_style,
+                "mode": chat_mode,
                 "docs": docs,
             }
 
@@ -693,9 +775,12 @@ if send_clicked and prompt.strip():
 
             # Store retrieval info for debug panel
             st.session_state["last_retrieval"] ={
+                "question": prompt,
+                "use_rag": use_rag,
                 "use_mmr": use_mmr,
                 "score_threshold": score_threshold,
                 "k": k,
+                "mode": chat_mode,
                 "docs": response["source_documents"],
             }
 
