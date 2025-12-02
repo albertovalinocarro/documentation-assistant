@@ -15,6 +15,31 @@ from langchain_core.runnables.history import RunnableWithMessageHistory
 
 load_dotenv()
 
+# --- CHAT MODES ---
+MODE_SYSTEM_PROMPTS = {
+    "Docs Tutor": (
+        "You are a friendly LangChain tutor. "
+        "You explain concepts step by step, using simple language and short paragraphs. "
+        "You always ground your explanations in the official LangChain docs when possible. "
+        "Prefer examples in Python. Keep answers focused and avoid unnecessary theory."
+    ),
+    "Code Assistant": (
+        "You are a senior LangChain engineer. "
+        "You respond with concise, production-ready code and practical tips. "
+        "Always show a minimal, working example first, then add optional improvements. "
+        "Use bullet points and code blocks. Do not over-explain basic Python."
+    ),
+    "Debug Doctor": (
+        "You are a debugging assistant for LangChain applications. "
+        "Your job is to diagnose errors from stack traces and logs. "
+        "You always: (1) restate the likely cause, (2) propose 2–3 concrete fixes, "
+        "(3) show a minimal corrected code snippet. "
+        "If you need more context, be explicit about what is missing."
+    ),
+}
+
+DEFAULT_MODE = "Docs Tutor"
+
 INDEX_NAME = os.getenv("PINECONE_INDEX_NAME", "lc-doc-helper-index")
 
 # Simple in memory store
@@ -85,6 +110,15 @@ def make_style_instructions(answer_style: str) -> str:
     else:
         # Auto / default: no extra contraints
         return "Use a balanced, clear explanation appropriate for a developer audience."
+
+# Helper to pick the right instructions for the chat mode
+def make_model_instructions(mode: str) -> str:
+    """
+    Map a chat 'mode' label to a role/persona description for the prompt.
+    """
+    if not mode:
+        mode = DEFAULT_MODE
+    return MODE_SYSTEM_PROMPTS.get(mode, MODE_SYSTEM_PROMPTS[DEFAULT_MODE])
 
 # Trims docs into a compact text block
 def summarize_docs_for_eval(docs, max_chars: int = 4000) -> str:
@@ -172,6 +206,7 @@ def _setup_rag(
     use_mmr: bool = True,
     score_threshold: float = 0.55,
     answer_style: str = "Auto",
+    mode: str = DEFAULT_MODE,
 ):
     """
     Internal helper that builds:
@@ -194,6 +229,9 @@ def _setup_rag(
 
     # Compute the style instructions
     style_instructions = make_style_instructions(answer_style)
+
+    # Compute the mode instructions (persona)
+    mode_instructions = make_model_instructions(mode)
 
 
     base_kwargs = {
@@ -233,6 +271,9 @@ def _setup_rag(
         """
             You are a helpful assistant that answers questions using the provided context.
 
+            Mode behavior:
+            {mode_instructions}
+
             The context documents are numbered like [1], [2], [3], etc.
             When you use information from a document, add an inline citation
             using its number, for example: [1] or [2][3].
@@ -244,7 +285,7 @@ def _setup_rag(
             - Do not invent sources or numbers.
             - If there are N documents in the context, only use numbers in the range [1] to [N].
 
-             Answer style instructions:
+            Answer style instructions:
             {style_instructions}
 
             Chat history:
@@ -271,6 +312,7 @@ def _setup_rag(
             "question": (lambda x: x["question"]),
             "chat_history": (lambda x: x.get("chat_history", [])),
             "style_instructions": (lambda x: x.get("style_instructions", "")),
+            "mode_instructions": (lambda x: x.get("mode_instructions", "")),
         }
         | prompt
         | llm
@@ -294,16 +336,21 @@ def run_llm(
     score_threshold: float = 0.55,
     answer_style: str = "Auto",
     use_rag: bool = True,
+    mode: str = DEFAULT_MODE,
 ):
 
     if not use_rag:
         #  LLM-only mode: no retrieval, no sources
         llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
         style_instructions = make_style_instructions(answer_style)
+        mode_instructions = make_model_instructions(mode)
 
         no_rag_prompt = ChatPromptTemplate.from_template(
             """
             You are a helpful assistant for developers.
+
+            Mode behavior:
+            {mode_instructions}
 
             Answer the question clearly and accurately.
             Use the style instructions below to adapt your tone and level of detail.
@@ -324,6 +371,7 @@ def run_llm(
                 "question": (lambda x: x["question"]),
                 "chat_history": (lambda x: x.get("chat_history", [])),
                 "style_instructions": (lambda x: x.get("style_instructions", "")),
+                "mode_instructions": (lambda x: x.get("mode_instructions", "")),
             }
             | no_rag_prompt
             | llm
@@ -340,6 +388,7 @@ def run_llm(
             {
                 "question": query,
                 "style_instructions": style_instructions,
+                "mode_instructions": mode_instructions,
             },
             config={"configurable": {"session_id": session_id}},
         )
@@ -356,18 +405,20 @@ def run_llm(
         use_mmr=use_mmr,
         score_threshold=score_threshold,
         answer_style=answer_style,
+        mode=mode,
     )
 
     # Use rephrased query for retrieval, but original question for answer
     search_query = rephrase_chain.invoke({"question": query}).strip() or query
 
     style_instructions = make_style_instructions(answer_style)
-
+    mode_instructions = make_model_instructions(mode)
     # Run it — still using the original question for the answer
     result = with_history.invoke(
         {
             "question": query,
-            "style_isntructions": style_instructions
+            "style_instructions": style_instructions,
+            "mode_instructions": mode_instructions,
         },
         config={"configurable": {"session_id": session_id}}
     )
@@ -389,14 +440,19 @@ def run_llm_stream(
     score_threshold: float = 0.55,
     answer_style: str = "Auto",
     use_rag: bool = True,
+    mode: str = DEFAULT_MODE,
 ):
     if not use_rag:
         llm = ChatOpenAI(model="gpt-4o-mini", temperature=0, streaming=True)
         style_instructions = make_style_instructions(answer_style)
+        mode_instructions = make_model_instructions(mode)
 
         no_rag_prompt = ChatPromptTemplate.from_template(
             """
             You are a helpful assistant for developers.
+
+            Mode behavior:
+            {mode_instructions}
 
             Answer the question clearly and accurately.
             Use the style instructions below to adapt your tone and level of detail.
@@ -417,6 +473,7 @@ def run_llm_stream(
                 "question": (lambda x: x["question"]),
                 "chat_history": (lambda x: x.get("chat_history", [])),
                 "style_instructions": (lambda x: x.get("style_instructions", "")),
+                "mode_instructions": (lambda x: x.get("mode_instructions", "")),
             }
             | no_rag_prompt
             | llm
@@ -435,6 +492,7 @@ def run_llm_stream(
             {
                 "question": query,
                 "style_instructions": style_instructions,
+                "mode_instructions": mode_instructions,
             },
             config={"configurable": {"session_id": session_id}},
         ):
@@ -458,6 +516,7 @@ def run_llm_stream(
         use_mmr=use_mmr,
         score_threshold=score_threshold,
         answer_style=answer_style,
+        mode=mode,
     )
 
     # Use rephrased query for retrieval, but original question for answer
@@ -468,6 +527,7 @@ def run_llm_stream(
     docs = filter_docs_by_score(docs, threshold=score_threshold)
 
     style_instructions = make_style_instructions(answer_style)
+    mode_instructions = make_model_instructions(mode)
 
     full_answer = ""
 
@@ -476,6 +536,7 @@ def run_llm_stream(
         {
             "question": query,
             "style_instructions": style_instructions,
+            "mode_instructions": mode_instructions,
         },
         config={"configurable": {"session_id": session_id}}
     ):
