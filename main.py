@@ -366,7 +366,7 @@ with col_badge:
 st.divider()
 
 # ---  Model context inspector ---
-with st.expander("🧠 Model contect inspector", expanded=False):
+with st.expander("🧠 Model context inspector", expanded=False):
         lr = st.session_state.get("last_retrieval")
 
         if not lr:
