@@ -2,6 +2,8 @@ import os
 
 from dotenv import load_dotenv
 
+from typing import Dict, List, Tuple, Any
+from langchain_core.documents import Document
 #from langchain_core.tools import retriever
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from langchain_pinecone import PineconeVectorStore
@@ -44,9 +46,10 @@ INDEX_NAME = os.getenv("PINECONE_INDEX_NAME", "lc-doc-helper-index")
 
 # Simple in memory store
 store = {}
+# Simple in-memory store for user-uploaded documents and their embeddings
+user_docs_store: Dict[str, Dict[str, Any]] = {}
 
 # HELPERS
-
 # Only keep docuemnts with high similarity
 def filter_docs_by_score(docs, threshold=0.55):
     """
@@ -194,13 +197,132 @@ def evaluate_answer_with_docs(answer: str, docs) -> str:
     # We expect markdown text we can show directly
     return getattr(result, "content", str(result))
 
+# Helper for Singleton embeddings for uploads
+def _get_upload_embeddings():
+    """
+    Singleton embeddings model for user uploads.
+    We reuse the same OpenAI embeddings model each time.
+    """
+    global _upload_embeddings
+    try:
+        return _upload_embeddings
+    except NameError:
+        _upload_embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+        return _upload_embeddings
+
+# Helper Function to register user texts
+def register_user_texts(session_id: str, texts_with_meta: List[Tuple[str, dict]]) -> int:
+    """
+    Register user-provided texts for a given session.
+
+    Args:
+        session_id: chat/session id string.
+        texts_with_meta: list of (text, metadata_dict).
+
+    Returns:
+        Number of Document objects added.
+    """
+    if not texts_with_meta:
+        return 0
+    
+    embeddings = _get_upload_embeddings()
+    docs: List[Document] = []
+
+    for text, meta in texts_with_meta:
+        if not text:
+            continue
+
+        # normalize metadata to dict
+        meta = dict(dict(meta or {}))
+        meta.setdefault("collection", "user_uploads")
+
+        docs.append(Document(page_content=text, metadata=meta))
+
+    if not docs:
+        return 0
+
+    # Compute embeddings for each document
+    vectors = embeddings.embed_documents([d.page_content for d in docs])
+
+    # Bucket per session
+    bucket = user_docs_store.setdefault(session_id, {"docs": [], "vectors": []})
+    bucket["docs"].extend(docs)
+    bucket["vectors"].extend(vectors)
+
+    return len(docs)
+
+# Helper to get the user docs for a session
+def get_user_docs(session_id: str) -> List[Document]:
+    """
+    Get the user docs for a given session.
+    """
+    return user_docs_store.get(session_id, {}).get("docs", [])
+
+def _cosine_similarity(vec_a, vec_b) -> float:
+    """Compute cosine similarity between two 1D lists of floats."""
+    if not vec_a or not vec_b:
+        return 0.0
+
+    dot = 0.0
+    norm_a = 0.0
+    norm_b = 0.0
+
+    # assume equal length
+    for a, b in zip(vec_a, vec_b):
+        dot += a * b
+        norm_a += a * a
+        norm_b += b * b
+
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+
+    return dot / ((norm_a ** 0.5) * (norm_b ** 0.5))
+
+# Retrieval function
+def retrieve_user_docs(session_id: str, query: str, k: int = 5) -> List[Document]:
+    """
+    Retrieve up to k user-uploaded documents most similar to the query.
+
+    This is a simple cosine-similarity search over in-memory embeddings.
+    """
+    bucket = user_docs_store.get(session_id, {})
+    if not bucket:
+        return []
+
+    docs: List[Document] = bucket.get("docs", [])
+    vectors = bucket.get("vectors", [])
+
+    if not docs or not vectors:
+        return []
+
+    embeddings = _get_upload_embeddings()
+    qvec = embeddings.embed_query(query)
+
+    scored: List[Tuple[float, Document]] = []
+    for doc, vec in zip(docs, vectors):
+        score = _cosine_similarity(qvec, vec)
+        scored.append((score, doc))
+    
+    # high core = more similar
+    scored.sort(key=lambda x: x[0], reverse=True)
+    top = scored[:k]
+
+    # Attach similarity score into metadata for easier display later
+    results: List[Document] = []
+    for score, doc in top:
+        meta = dict(doc.metadata)
+        meta["score"] = float(score)
+        results.append(Document(page_content=doc.page_content, metadata=meta))
+
+    return results
+
 # Get session history
 def get_session_history(session_id: str) -> InMemoryChatMessageHistory:
     if session_id not in store:
         store[session_id] = InMemoryChatMessageHistory()
     return store[session_id]
 
-
+# ------ Main functions -------
 def _setup_rag(
     k:int = 5,
     use_mmr: bool = True,
@@ -299,28 +421,13 @@ def _setup_rag(
         """
     )
 
-    # 5️⃣ Build the retrieval-augmented chain (LCEL)
-    scope_filter = make_score_filter(score_threshold)
-
-    rag_chain = (
-        {
-            # use the *original* question inside the chain
-            "context": (lambda x: x["question"])
-                | retriever
-                | scope_filter
-                | format_docs_for_prompt,
-            "question": (lambda x: x["question"]),
-            "chat_history": (lambda x: x.get("chat_history", [])),
-            "style_instructions": (lambda x: x.get("style_instructions", "")),
-            "mode_instructions": (lambda x: x.get("mode_instructions", "")),
-        }
-        | prompt
-        | llm
-    )
+    # 5️⃣ Build the core RAG chain (no retrieval inside LCEL)
+    # Expect "context" to be precomputed and passed in from run_llm / run_llm_stream.
+    rag_core = prompt | llm
 
     # 6️⃣ Wrap the chain with chat memory
     with_history = RunnableWithMessageHistory(
-        rag_chain,
+        rag_core,
         get_session_history,
         input_messages_key="question",   # which key contains user message
         history_messages_key="chat_history",  # name of the memory variable
@@ -337,6 +444,7 @@ def run_llm(
     answer_style: str = "Auto",
     use_rag: bool = True,
     mode: str = DEFAULT_MODE,
+    docs_source: str = "both"
 ):
 
     if not use_rag:
@@ -399,7 +507,7 @@ def run_llm(
         }
 
 
-     # RAG path
+    # RAG path
     with_history, retriever, rephrase_chain = _setup_rag(
         k=k,
         use_mmr=use_mmr,
@@ -411,26 +519,43 @@ def run_llm(
     # Use rephrased query for retrieval, but original question for answer
     search_query = rephrase_chain.invoke({"question": query}).strip() or query
 
+    # Retrieve from LangChain docs (Pinecone), if selected
+    docs_langchain = []
+    if docs_source in ("langchain", "both"):
+        docs_langchain = retriever.invoke(search_query)
+        docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
+
+    # Retrieve from user-uploaded docs (in-memory), if selected
+    user_docs = []
+    if docs_source in ("user", "both"):
+        user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
+
+    # Merge both sets
+    all_docs = list(docs_langchain) + list(user_docs)
+
+    # Build the context string for the prompt
+    context_str = format_docs_for_prompt(all_docs)
+
+    # Style + mode instructions
     style_instructions = make_style_instructions(answer_style)
     mode_instructions = make_model_instructions(mode)
-    # Run it — still using the original question for the answer
+
+    # Run the chain with memory, passing the precomputed context
     result = with_history.invoke(
         {
             "question": query,
+            "context": context_str,
             "style_instructions": style_instructions,
             "mode_instructions": mode_instructions,
         },
-        config={"configurable": {"session_id": session_id}}
+        config={"configurable": {"session_id": session_id}},
     )
 
-    # Get docs separately for source display, using the rephrased query
-    docs = retriever.invoke(search_query)
-    docs = filter_docs_by_score(docs, threshold=score_threshold)
-
     return {
-        "answer": result.content,   # result is an AIMessage
-        "source_documents": docs,
+        "answer": result.content,
+        "source_documents": all_docs,
     }
+
 
 def run_llm_stream(
     query: str,
@@ -441,6 +566,7 @@ def run_llm_stream(
     answer_style: str = "Auto",
     use_rag: bool = True,
     mode: str = DEFAULT_MODE,
+    docs_source: str = "both",
 ):
     if not use_rag:
         llm = ChatOpenAI(model="gpt-4o-mini", temperature=0, streaming=True)
@@ -519,13 +645,27 @@ def run_llm_stream(
         mode=mode,
     )
 
-    # Use rephrased query for retrieval, but original question for answer
+    # Use rephrased query for retrieval query for retrieval, but original question for answer
     search_query = rephrase_chain.invoke({"question": query}).strip() or query
 
-    # Fetch docs up-front so we can return them at the end
-    docs = retriever.invoke(search_query)
-    docs = filter_docs_by_score(docs, threshold=score_threshold)
+    # Retrieve from Langchain docs (Pinecone), if selected
+    docs_langchain = []
+    if docs_source in ("langchain", "both"):
+        docs_langchain = retriever.invoke(search_query)
+        docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
 
+    # Retrieve from user-uploaded docs (in-memory), if selected
+    user_docs = []
+    if docs_source in ("user", "both"):
+        user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
+
+    # Merge both sets
+    all_docs = list(docs_langchain) + list(user_docs)
+
+    # Build context string
+    context_str = format_docs_for_prompt(all_docs)
+
+    # Style + mode instructions
     style_instructions = make_style_instructions(answer_style)
     mode_instructions = make_model_instructions(mode)
 
@@ -535,12 +675,13 @@ def run_llm_stream(
     for chunk in with_history.stream(
         {
             "question": query,
+            "context": context_str,
             "style_instructions": style_instructions,
             "mode_instructions": mode_instructions,
         },
-        config={"configurable": {"session_id": session_id}}
+        config={"configurable": {"session_id": session_id}},
     ):
-        # chunk is an AIMessageChunk; grab its text content
+        # Chunk is an AIMessageChunk; grab its text content
         text = getattr(chunk, "content", "") or ""
         if not text:
             continue
@@ -553,12 +694,13 @@ def run_llm_stream(
             "content": text,
         }
 
-    # When streaming finishes, yield a final event with the full answer + docs
+    # Final event with full answer + all docs
     yield {
         "type": "end",
         "answer": full_answer,
-        "source_documents": docs,
+        "source_documents": all_docs,
     }
+
 
 
 if __name__ == "__main__":
