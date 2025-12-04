@@ -421,28 +421,13 @@ def _setup_rag(
         """
     )
 
-    # 5️⃣ Build the retrieval-augmented chain (LCEL)
-    scope_filter = make_score_filter(score_threshold)
-
-    rag_chain = (
-        {
-            # use the *original* question inside the chain
-            "context": (lambda x: x["question"])
-                | retriever
-                | scope_filter
-                | format_docs_for_prompt,
-            "question": (lambda x: x["question"]),
-            "chat_history": (lambda x: x.get("chat_history", [])),
-            "style_instructions": (lambda x: x.get("style_instructions", "")),
-            "mode_instructions": (lambda x: x.get("mode_instructions", "")),
-        }
-        | prompt
-        | llm
-    )
+    # 5️⃣ Build the core RAG chain (no retrieval inside LCEL)
+    # Expect "context" to be precomputed and passed in from run_llm / run_llm_stream.
+    rag_core = prompt | llm
 
     # 6️⃣ Wrap the chain with chat memory
     with_history = RunnableWithMessageHistory(
-        rag_chain,
+        rag_core,
         get_session_history,
         input_messages_key="question",   # which key contains user message
         history_messages_key="chat_history",  # name of the memory variable
@@ -521,7 +506,7 @@ def run_llm(
         }
 
 
-     # RAG path
+    # RAG path
     with_history, retriever, rephrase_chain = _setup_rag(
         k=k,
         use_mmr=use_mmr,
@@ -533,26 +518,39 @@ def run_llm(
     # Use rephrased query for retrieval, but original question for answer
     search_query = rephrase_chain.invoke({"question": query}).strip() or query
 
+    # Retrieve from LangChain docs (Pinecone)
+    docs_langchain = retriever.invoke(search_query)
+    docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
+
+    # Retrieve from user-uploaded docs (in-memory)
+    user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
+
+    # Merge both sets
+    all_docs = list(docs_langchain) + list(user_docs)
+
+    # Build the context string for the prompt
+    context_str = format_docs_for_prompt(all_docs)
+
+    # Style + mode instructions
     style_instructions = make_style_instructions(answer_style)
     mode_instructions = make_model_instructions(mode)
-    # Run it — still using the original question for the answer
+
+    # Run the chain with memory, passing the precomputed context
     result = with_history.invoke(
         {
             "question": query,
+            "context": context_str,
             "style_instructions": style_instructions,
             "mode_instructions": mode_instructions,
         },
-        config={"configurable": {"session_id": session_id}}
+        config={"configurable": {"session_id": session_id}},
     )
 
-    # Get docs separately for source display, using the rephrased query
-    docs = retriever.invoke(search_query)
-    docs = filter_docs_by_score(docs, threshold=score_threshold)
-
     return {
-        "answer": result.content,   # result is an AIMessage
-        "source_documents": docs,
+        "answer": result.content,
+        "source_documents": all_docs,
     }
+
 
 def run_llm_stream(
     query: str,
@@ -641,13 +639,23 @@ def run_llm_stream(
         mode=mode,
     )
 
-    # Use rephrased query for retrieval, but original question for answer
+    # Use rephrased query for retrieval query for retrieval, but original question for answer
     search_query = rephrase_chain.invoke({"question": query}).strip() or query
 
-    # Fetch docs up-front so we can return them at the end
-    docs = retriever.invoke(search_query)
-    docs = filter_docs_by_score(docs, threshold=score_threshold)
+    # Retrieve from Langchain docs (Pinecone)
+    docs_langchain = retriever.invoke(search_query)
+    docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
 
+    # Retrieve from user-uploaded docs (in-memory)
+    user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
+
+    # Merge both sets
+    all_docs = list(docs_langchain) + list(user_docs)
+
+    # Build context string
+    context_str = format_docs_for_prompt(all_docs)
+
+    # Style + mode instructions
     style_instructions = make_style_instructions(answer_style)
     mode_instructions = make_model_instructions(mode)
 
@@ -657,12 +665,13 @@ def run_llm_stream(
     for chunk in with_history.stream(
         {
             "question": query,
+            "context": context_str,
             "style_instructions": style_instructions,
             "mode_instructions": mode_instructions,
         },
-        config={"configurable": {"session_id": session_id}}
+        config={"configurable": {"session_id": session_id}},
     ):
-        # chunk is an AIMessageChunk; grab its text content
+        # Chunk is an AIMessageChunk; grab its text content
         text = getattr(chunk, "content", "") or ""
         if not text:
             continue
@@ -675,12 +684,13 @@ def run_llm_stream(
             "content": text,
         }
 
-    # When streaming finishes, yield a final event with the full answer + docs
+    # Final event with full answer + all docs
     yield {
         "type": "end",
         "answer": full_answer,
-        "source_documents": docs,
+        "source_documents": all_docs,
     }
+
 
 
 if __name__ == "__main__":
