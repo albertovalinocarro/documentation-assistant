@@ -444,6 +444,7 @@ def run_llm(
     answer_style: str = "Auto",
     use_rag: bool = True,
     mode: str = DEFAULT_MODE,
+    docs_source: str = "both"
 ):
 
     if not use_rag:
@@ -518,12 +519,16 @@ def run_llm(
     # Use rephrased query for retrieval, but original question for answer
     search_query = rephrase_chain.invoke({"question": query}).strip() or query
 
-    # Retrieve from LangChain docs (Pinecone)
-    docs_langchain = retriever.invoke(search_query)
-    docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
+    # Retrieve from LangChain docs (Pinecone), if selected
+    docs_langchain = []
+    if docs_source in ("langchain", "both"):
+        docs_langchain = retriever.invoke(search_query)
+        docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
 
-    # Retrieve from user-uploaded docs (in-memory)
-    user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
+    # Retrieve from user-uploaded docs (in-memory), if selected
+    user_docs = []
+    if docs_source in ("user", "both"):
+        user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
 
     # Merge both sets
     all_docs = list(docs_langchain) + list(user_docs)
@@ -561,6 +566,7 @@ def run_llm_stream(
     answer_style: str = "Auto",
     use_rag: bool = True,
     mode: str = DEFAULT_MODE,
+    docs_source: str = "both",
 ):
     if not use_rag:
         llm = ChatOpenAI(model="gpt-4o-mini", temperature=0, streaming=True)
@@ -642,12 +648,16 @@ def run_llm_stream(
     # Use rephrased query for retrieval query for retrieval, but original question for answer
     search_query = rephrase_chain.invoke({"question": query}).strip() or query
 
-    # Retrieve from Langchain docs (Pinecone)
-    docs_langchain = retriever.invoke(search_query)
-    docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
+    # Retrieve from Langchain docs (Pinecone), if selected
+    docs_langchain = []
+    if docs_source in ("langchain", "both"):
+        docs_langchain = retriever.invoke(search_query)
+        docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
 
-    # Retrieve from user-uploaded docs (in-memory)
-    user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
+    # Retrieve from user-uploaded docs (in-memory), if selected
+    user_docs = []
+    if docs_source in ("user", "both"):
+        user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
 
     # Merge both sets
     all_docs = list(docs_langchain) + list(user_docs)

@@ -2,13 +2,8 @@ from typing import Set
 from dotenv import load_dotenv
 import streamlit as st
 import streamlit.components.v1 as components
-from backend.core import (
-    run_llm,
-    run_llm_stream,
-    store,
-    evaluate_answer_with_docs,
-    register_user_texts,
-)
+from backend.core import run_llm, run_llm_stream, store, evaluate_answer_with_docs, register_user_texts
+
 
 load_dotenv()
 
@@ -157,7 +152,13 @@ with st.sidebar:
 
     # 2) Retrieval settings
     with st.expander(" 📚 Retrieval settings", expanded=False):
-        k = st.slider(" Retrieved documents (k)", min_value=2, max_value=10, value=5)
+
+        k = st.slider(
+            " Retrieved documents (k)",
+            min_value=2,
+            max_value=10,
+            value=5
+        )
 
         st.divider()
 
@@ -189,7 +190,7 @@ with st.sidebar:
             key="use_rag",
             help="Turn off to answer using only the base model (no docs).",
         )
-
+        
     st.divider()
 
     # 3) Response / streaming mode
@@ -235,7 +236,7 @@ with st.sidebar:
     st.divider()
 
     # ---  My documents (upload) ---
-    with st.expander("📂 My documents (upload)", expanded=False):
+    with st.expander("📂 My uploads", expanded=False):
         uploaded_files = st.file_uploader(
             "Upload your own text/markdown files",
             type=["txt", "md", "py"],
@@ -285,6 +286,22 @@ with st.sidebar:
                 st.success(f"Indexed {count} document chunks from your uploads.")
         else:
             st.caption("No files selected yet.")
+
+        st.divider()
+
+         # Docs source selector
+        docs_source_label = st.selectbox(
+            "💾 Docs source",
+            options=["LangChain docs", "My uploads", "Both"],
+            index=2,
+            key="docs_source_label",
+            help=(
+                "Choose where to retrieve context from:\n"
+                "- LangChain docs: only official docs (Pinecone index)\n"
+                "- My uploads: only your uploaded files\n"
+                "- Both: combine both as context"
+            ),
+        )
 
     st.divider()
 
@@ -682,6 +699,15 @@ if send_clicked and prompt.strip():
     # Read chat mode
     chat_mode = st.session_state.get("chat_mode", "Docs Tutor")
 
+    # Docs source
+    docs_source_label = st.session_state.get("docs_source_label", "Both")
+    docs_source_map = {
+        "LangChain docs": "langchain",
+        "My uploads": "user",
+        "Both": "both",
+    }
+    docs_source = docs_source_map.get(docs_source_label, "both")
+
     # Use the correct key for answer style
     answer_style_label = st.session_state.get("answer_style_label", "🧩 Auto")
     style_map = {
@@ -733,6 +759,7 @@ if send_clicked and prompt.strip():
                 answer_style=answer_style,
                 use_rag=use_rag,
                 mode=chat_mode,
+                docs_source=docs_source,
             ):
                 if event["type"] == "chunk":
                     if first_chunk:
@@ -815,6 +842,7 @@ if send_clicked and prompt.strip():
                     answer_style=answer_style,
                     use_rag=use_rag,
                     mode=chat_mode,
+                    docs_source=docs_source,
                 )
             
             sources_md = render_sources_markdown(response["source_documents"])
@@ -841,7 +869,7 @@ if send_clicked and prompt.strip():
                 "score_threshold": score_threshold,
                 "k": k,
                 "mode": chat_mode,
-                "docs": response["source_documents"],
+                "docs": docs,
             }
 
         except Exception as e:
