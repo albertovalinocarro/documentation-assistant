@@ -198,12 +198,12 @@ def evaluate_answer_with_docs(answer: str, docs) -> str:
     return getattr(result, "content", str(result))
 
 # Helper for Singleton embeddings for uploads
-def _get_upload_enbeddings():
+def _get_upload_embeddings():
     """
     Singleton embeddings model for user uploads.
     We reuse the same OpenAI embeddings model each time.
     """
-    global _ipload_embeddings
+    global _upload_embeddings
     try:
         return _upload_embeddings
     except NameError:
@@ -234,7 +234,7 @@ def register_user_texts(session_id: str, texts_with_meta: List[Tuple[str, dict]]
 
         # normalize metadata to dict
         meta = dict(dict(meta or {}))
-        meta.setdefault("colelction", "user_uploads")
+        meta.setdefault("collection", "user_uploads")
 
         docs.append(Document(page_content=text, metadata=meta))
 
@@ -295,7 +295,7 @@ def retrieve_user_docs(session_id: str, query: str, k: int = 5) -> List[Document
     if not docs or not vectors:
         return []
 
-    embeddings = _get_upload_enbeddings()
+    embeddings = _get_upload_embeddings()
     qvec = embeddings.embed_query(query)
 
     scored: List[Tuple[float, Document]] = []
