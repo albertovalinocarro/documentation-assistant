@@ -10,10 +10,10 @@ from langchain_pinecone import PineconeVectorStore
 from langchain_core.prompts import ChatPromptTemplate
 #from langchain_core.runnables import RunnablePassthrough
 from langchain_core.output_parsers import StrOutputParser
+from langchain_core.documents import Document
 # modern memory helpers
 from langchain_core.chat_history import InMemoryChatMessageHistory
 from langchain_core.runnables.history import RunnableWithMessageHistory
-from sqlalchemy.engine.result import ChunkedIteratorResult
 
 
 load_dotenv()
@@ -62,6 +62,19 @@ def filter_docs_by_score(docs, threshold=0.55):
         if score is None or score >= threshold:
             filtered.append(doc)
     return filtered
+
+# Helper to mark collection
+def mark_collection(docs, collection_name: str):
+    """
+    Return a new list of Documents where each doc has
+    metadata['collection'] = collection_name (if not already set).
+    """
+    marked = []
+    for doc in docs:
+        meta = dict(getattr(doc, "metadata", {}) or {})
+        meta.setdefault("collection", collection_name)
+        marked.append(Document(page_content=doc.apge_content, metadata=meta))
+    return marked
 
 # Closure factory to make score filter configurable in filter_docs_by_score
 def make_score_filter(threshold: float):
@@ -565,11 +578,13 @@ def run_llm(
     if docs_source in ("langchain", "both"):
         docs_langchain = retriever.invoke(search_query)
         docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
+        docs_langchain = mark_collection(docs_langchain, "langchain_docs")
 
     # Retrieve from user-uploaded docs (in-memory), if selected
     user_docs = []
     if docs_source in ("user", "both"):
         user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
+        user_docs = mark_collection(user_docs, "user_uploads")
 
     # Merge both sets
     all_docs = list(docs_langchain) + list(user_docs)
@@ -694,11 +709,13 @@ def run_llm_stream(
     if docs_source in ("langchain", "both"):
         docs_langchain = retriever.invoke(search_query)
         docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
+        docs_langchain = mark_collection(docs_langchain, "langchain_docs")
 
     # Retrieve from user-uploaded docs (in-memory), if selected
     user_docs = []
     if docs_source in ("user", "both"):
         user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
+        user_docs = mark_collection(user_docs, "user_uploads")
 
     # Merge both sets
     all_docs = list(docs_langchain) + list(user_docs)

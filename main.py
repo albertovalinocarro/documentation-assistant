@@ -392,6 +392,14 @@ with st.sidebar:
                     )
                     title = meta.get("title") or str(raw_source).split("/")[-1]
 
+                    collection = meta.get("collection")
+                    if collection == "user_uploads":
+                        origin_label = "🗂️ My uploads"
+                    elif collection == "langchain_docs":
+                        origin_label = "📘 LangChain docs"
+                    else:
+                        origin_label = "📚 Other"
+
                     lines.append(f"{i}. `{title}` — score: `{score_str}`")
 
                 st.markdown("\n".join(lines))
@@ -675,22 +683,30 @@ def render_sources_markdown(docs) -> str:
         )
         title = meta.get("title") or str(raw_source).split("/")[-1]
 
+        # Determine origin
+        collection = meta.get("collection")
+        if collection == "user_uploads":
+            origin_label = "🗂️ My uploads"
+        elif collection == "langchain_docs":
+            origin_label = "📘 LangChain docs"
+        else:
+            origin_label = "📚 Other"
+
         url = meta.get("url")
-        # If no explicit url but source look like URl, use it
         if not url and isinstance(raw_source, str) and raw_source.startswith(("http://", "https://")):
             url = raw_source
 
-        key = (title, url or raw_source)
+        key = (title, url or raw_source, origin_label)
         if key in seen:
             continue
         seen.add(key)
 
         # Build markdown line
         if url:
-            line = f"[{idx}] [{title}]({url})"
+            line = f"f[{idx}] [{title}]({url}) - _{origin_label}_"
         else:
-            line = f"[{idx}] `{title}`"
-
+            line = f"[{idx}] `{title}` — _{origin_label}_"
+        
         lines.append(line)
 
     return "\n".join(lines) if lines else "No sources found"
