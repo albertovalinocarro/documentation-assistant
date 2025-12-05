@@ -238,8 +238,8 @@ with st.sidebar:
     # ---  My documents (upload) ---
     with st.expander("📂 My uploads", expanded=False):
         uploaded_files = st.file_uploader(
-            "Upload your own text/markdown files",
-            type=["txt", "md", "py"],
+            "Upload your own documents",
+            type=["txt", "md", "py", "pdf", "csv", "xlsx", "xls"],
             accept_multiple_files=True,
             key="user_docs_uploader",
             help="These files are only stored in memory for this session.",
@@ -252,28 +252,73 @@ with st.sidebar:
 
             # Prepare texts + metadata for registration
             texts_with_meta = []
+
             for f in uploaded_files:
-                try:
-                    raw_bytes = f.read()
-                except Exception:
-                    raw_bytes = b""
+                filename = f.name
+                lower_name = filename.lower()
+                text = ""
 
-                try:
-                    text = raw_bytes.decode("utf-8", errors="ignore")
-                except Exception:
-                    # file-like objects may already yield str in some envs
-                    text = str(raw_bytes)
+                # -- PDF -----
+                if lower_name.endswith(".pdf"):
+                        try:
+                            from PyPDF2 import PdfReader
+                            reader = PdfReader(f)
+                            pages_text = []
+                            for page in reader.pages:
+                                page_text = page.extract_text() or ""
+                                pages_text.append(page_text)
+                            text = "\n\n".join(pages_text)
+                        except ImportError:
+                            st.warning(
+                                "PyPDF2 is not installed, cannot read PDF files. "
+                                "Run `pip install PyPDF2` and restart."
+                            )
+                        except Exception as e:
+                            st.warning(f"Could not read PDF '{filename}': {e}")
+                
+                # -- Excel / CSV -----
+                elif lower_name.endswith((".xlsx", ".xls", ".csv")):
+                    try:
+                        import pandas as pd
 
-                if not text.strip():
+                        if lower_name.endswith(".csv"):
+                            df = pd.read_csv(f)
+                        else:
+                            df = pd.read_excel(f)
+
+                        # Turn the table into a text representation
+                        text = df.to_csv(index=False)
+                    except ImportError:
+                        st.warning(
+                            "pandas is not installed, cannot read Excel/CSV files. "
+                            "Run `pip install pandas` and restart."
+                        )
+                    except Exception as e:
+                        st.warning(f"Could not read spreadsheet '{filename}': {e}")
+                            
+                # --- Plain text / markdown / code -----
+                else:
+                    try:
+                        raw_bytes = f.read()
+                    except Exception:
+                        raw_bytes = b""
+
+                    try:
+                        text = raw_bytes.decode("utf-8", errors="ignore")
+                    except Exception:
+                        text = str(raw_bytes)
+
+                # Skip empty result
+                if not text or not text.strip():
                     continue
 
                 meta = {
-                    "source": f.name,
-                    "uploaded_file_name": f.name,
+                    "source": filename,
+                    "uploaded_file_name": filename,
                     "collection": "user_uploads",
                 }
                 texts_with_meta.append((text, meta))
-
+            
             if texts_with_meta and st.button(
                 "Index uploaded files",
                 key="index_user_docs_button",
@@ -284,8 +329,8 @@ with st.sidebar:
                     texts_with_meta=texts_with_meta,
                 )
                 st.success(f"Indexed {count} document chunks from your uploads.")
-        else:
-            st.caption("No files selected yet.")
+            else:
+                st.caption("No files selected yet.")
 
         st.divider()
 
