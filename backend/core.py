@@ -10,6 +10,7 @@ from langchain_pinecone import PineconeVectorStore
 from langchain_core.prompts import ChatPromptTemplate
 #from langchain_core.runnables import RunnablePassthrough
 from langchain_core.output_parsers import StrOutputParser
+from langchain_core.documents import Document
 # modern memory helpers
 from langchain_core.chat_history import InMemoryChatMessageHistory
 from langchain_core.runnables.history import RunnableWithMessageHistory
@@ -62,6 +63,19 @@ def filter_docs_by_score(docs, threshold=0.55):
             filtered.append(doc)
     return filtered
 
+# Helper to mark collection
+def mark_collection(docs, collection_name: str):
+    """
+    Return a new list of Documents where each doc has
+    metadata['collection'] = collection_name (if not already set).
+    """
+    marked = []
+    for doc in docs:
+        meta = dict(getattr(doc, "metadata", {}) or {})
+        meta.setdefault("collection", collection_name)
+        marked.append(Document(page_content=doc.apge_content, metadata=meta))
+    return marked
+
 # Closure factory to make score filter configurable in filter_docs_by_score
 def make_score_filter(threshold: float):
     def _filter(docs):
@@ -70,19 +84,18 @@ def make_score_filter(threshold: float):
 
 # Formatter function
 def format_docs_for_prompt(docs):
-    """
-     Turn a list of Documents into a numbered context string:
-
-    [1] content...
-    [2] content...
-
-    This is what the model sees as {context}.
-    """
     lines = []
+
     for i, doc in enumerate(docs, 1):
         meta = getattr(doc, "metadata", {}) or {}
         title = meta.get("title") or meta.get("source") or f"Document {i}"
-        # Truncate if needed
+        chunk_idx = meta.get("chunk_index")
+        total_chunks = meta.get("total_chunks")
+
+        chunk_info = ""
+        if chunk_idx is not None and total_chunks is not None:
+            chunk_info = f" (chunk {chunk_idx}/{total_chunks})"
+
         content = doc.page_content
         lines.append(f"[{i}] (Source: {title})\n{content}")
     return "\n\n".join(lines)
@@ -220,7 +233,7 @@ def register_user_texts(session_id: str, texts_with_meta: List[Tuple[str, dict]]
         texts_with_meta: list of (text, metadata_dict).
 
     Returns:
-        Number of Document objects added.
+        Number of Document objects (chunks) added.
     """
     if not texts_with_meta:
         return 0
@@ -233,10 +246,18 @@ def register_user_texts(session_id: str, texts_with_meta: List[Tuple[str, dict]]
             continue
 
         # normalize metadata to dict
-        meta = dict(dict(meta or {}))
-        meta.setdefault("collection", "user_uploads")
+        base_meta = dict(dict(meta or {}))
+        base_meta.setdefault("collection", "user_uploads")
 
-        docs.append(Document(page_content=text, metadata=meta))
+        # chunk the text
+        chunks = chunk_text(text, max_chars=1000, overlap=200)
+        total_chunks = len(chunks)
+
+        for idx, chunk in enumerate(chunks, start=1):
+            chunk_meta = dict(base_meta)
+            chunk_meta["chunk_index"] = idx
+            chunk_meta["total_chunks"] = total_chunks
+            docs.append(Document(page_content=text, metadata=chunk_meta))
 
     if not docs:
         return 0
@@ -257,6 +278,7 @@ def get_user_docs(session_id: str) -> List[Document]:
     Get the user docs for a given session.
     """
     return user_docs_store.get(session_id, {}).get("docs", [])
+
 
 def _cosine_similarity(vec_a, vec_b) -> float:
     """Compute cosine similarity between two 1D lists of floats."""
@@ -315,6 +337,38 @@ def retrieve_user_docs(session_id: str, query: str, k: int = 5) -> List[Document
         results.append(Document(page_content=doc.page_content, metadata=meta))
 
     return results
+
+# Chunk documents text
+def chunk_text(text: str, max_chars: int = 1000, overlap: int = 200) -> List[str]:
+    """
+    Simple character-based chunking with overlap.
+
+    - Splits `text` into chunks of at most `max_chars`.
+    - Each chunk overlaps the previous one by `overlap` characters
+      to avoid cutting important context in the middle.
+    """
+    if not text:
+        return []
+
+    text = text.strip()
+    n = len(text)
+    if n <= max_chars:
+        return [text]
+
+    chunks: List[str] = []
+    start = 0
+    
+    while start < n:
+        end = min(start + max_chars, n)
+        chunk = text[start:end].strip()
+        if chunk:
+            chunks.append(chunk)
+        if end == n:
+            break
+        # move start forward with overlap
+        start = end - overlap if end - overlap > 0 else end
+    
+    return chunks
 
 # Get session history
 def get_session_history(session_id: str) -> InMemoryChatMessageHistory:
@@ -524,11 +578,13 @@ def run_llm(
     if docs_source in ("langchain", "both"):
         docs_langchain = retriever.invoke(search_query)
         docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
+        docs_langchain = mark_collection(docs_langchain, "langchain_docs")
 
     # Retrieve from user-uploaded docs (in-memory), if selected
     user_docs = []
     if docs_source in ("user", "both"):
         user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
+        user_docs = mark_collection(user_docs, "user_uploads")
 
     # Merge both sets
     all_docs = list(docs_langchain) + list(user_docs)
@@ -653,11 +709,13 @@ def run_llm_stream(
     if docs_source in ("langchain", "both"):
         docs_langchain = retriever.invoke(search_query)
         docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
+        docs_langchain = mark_collection(docs_langchain, "langchain_docs")
 
     # Retrieve from user-uploaded docs (in-memory), if selected
     user_docs = []
     if docs_source in ("user", "both"):
         user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
+        user_docs = mark_collection(user_docs, "user_uploads")
 
     # Merge both sets
     all_docs = list(docs_langchain) + list(user_docs)
@@ -700,7 +758,6 @@ def run_llm_stream(
         "answer": full_answer,
         "source_documents": all_docs,
     }
-
 
 
 if __name__ == "__main__":
