@@ -2,7 +2,14 @@ from typing import Set
 from dotenv import load_dotenv
 import streamlit as st
 import streamlit.components.v1 as components
-from backend.core import run_llm, run_llm_stream, store, evaluate_answer_with_docs, register_user_texts
+from backend.core import (
+    run_llm,
+    run_llm_stream,
+    store,
+    evaluate_answer_with_docs,
+    register_user_texts,
+    get_user_file_list
+)
 
 
 load_dotenv()
@@ -252,7 +259,6 @@ with st.sidebar:
 
             # Prepare texts + metadata for registration
             texts_with_meta = []
-
             for f in uploaded_files:
                 filename = f.name
                 lower_name = filename.lower()
@@ -331,6 +337,33 @@ with st.sidebar:
                 st.success(f"Indexed {count} document chunks from your uploads.")
             else:
                 st.caption("No files selected yet.")
+
+        st.divider()
+
+        # File-scoped QA controls
+        st.markdown("🔍 **File scope for questions**")
+
+        available_files = get_user_file_list(st.session_state["session_id"])
+
+        if not available_files:
+            st.caption("No indexed uploads yet for this session.")
+        else:
+            scope_mode = st.radio(
+                "Limit retrieval to specific files?",
+                options=["All uploads", "Choose files"],
+                key= "user_docs_scope_mode",
+            )
+
+            if scope_mode == "Choose files":
+                st.multiselect(
+                    "Use only these files when 'My uploads' or 'Both' is selected:",
+                    options=available_files,
+                    key="user_docs_scope",
+                    help="If you select nothing here, all uploads will be used.",
+                )
+            else:
+                # When 'All uploads' is selected, we conceptually ignore user_docs_scope
+                st.caption("All indexed uploads are eligible.")
 
         st.divider()
 
@@ -571,6 +604,18 @@ with st.expander("🧠 Model context inspector", expanded=False):
                     st.markdown(f"> {snippet}")
                     st.markdown("---")
 
+            # File-Scoped QA Mode
+            docs_source = lr.get("docs_source", "both")
+            docs_scope = lr.get("docs_scope") or []
+
+            st.markdown(f"- 🔍 **Docs source:** `{docs_source}`")
+
+            if docs_scope:
+                scope_str = ", ".join(docs_scope)
+                st.markdown(f"- 🔍 **Docs scope:** `{scope_str}`")
+            else:
+                st.markdown("- 🔍 **Docs scope:** `all uploads`")
+
 st.divider()
 
 # --- 💬 Main chat area ---
@@ -769,6 +814,12 @@ if send_clicked and prompt.strip():
     }
     docs_source = docs_source_map.get(docs_source_label, "both")
 
+    # File-scoped QA: derive docs_scope
+    if scope_mode == "Choose files":
+        docs_scope = st.session_state.get("users_docs_scope", [])
+    else:
+        docs_scope = [] # empty list == "all uploads" on the backend
+    
     # Use the correct key for answer style
     answer_style_label = st.session_state.get("answer_style_label", "🧩 Auto")
     style_map = {
@@ -821,6 +872,7 @@ if send_clicked and prompt.strip():
                 use_rag=use_rag,
                 mode=chat_mode,
                 docs_source=docs_source,
+                docs_scope=docs_scope,
             ):
                 if event["type"] == "chunk":
                     if first_chunk:
@@ -904,6 +956,7 @@ if send_clicked and prompt.strip():
                     use_rag=use_rag,
                     mode=chat_mode,
                     docs_source=docs_source,
+                    docs_scope=docs_scope,
                 )
             
             sources_md = render_sources_markdown(response["source_documents"])
