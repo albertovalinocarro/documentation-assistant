@@ -2,7 +2,7 @@ import os
 
 from dotenv import load_dotenv
 
-from typing import Dict, List, Tuple, Any
+from typing import Dict, List, Tuple, Any, Optional
 from langchain_core.documents import Document
 #from langchain_core.tools import retriever
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
@@ -279,6 +279,25 @@ def get_user_docs(session_id: str) -> List[Document]:
     """
     return user_docs_store.get(session_id, {}).get("docs", [])
 
+# Helper to list uploaded filenames per session
+def get_user_file_list(session_id: str) -> List[str]:
+    """
+    Return a sorted list of unique upload file names for this session.
+    """
+    bucket = user_docs_store.get(session_id, {})
+    docs: List[Document] = bucket.get("docs", {})
+    names = set()
+
+    for doc in docs:
+        meta = getattr(docs, "metadata", {}) or {}
+        name = (
+            meta.get("upload_file_name")
+            or meta.get("source")
+        )
+        if name:
+            names.add(str(name))
+
+    return sorted(names)
 
 def _cosine_similarity(vec_a, vec_b) -> float:
     """Compute cosine similarity between two 1D lists of floats."""
@@ -301,11 +320,17 @@ def _cosine_similarity(vec_a, vec_b) -> float:
     return dot / ((norm_a ** 0.5) * (norm_b ** 0.5))
 
 # Retrieval function
-def retrieve_user_docs(session_id: str, query: str, k: int = 5) -> List[Document]:
+def retrieve_user_docs(
+    session_id: str,
+    query: str,
+    k: int = 5,
+    allowed_files: Optional[List[str]] = None,
+) -> List[Document]:
     """
     Retrieve up to k user-uploaded documents most similar to the query.
 
-    This is a simple cosine-similarity search over in-memory embeddings.
+    If allowed_files is provided, only consider docs whose uploaded_file_name
+    (or source) is in that list.
     """
     bucket = user_docs_store.get(session_id, {})
     if not bucket:
@@ -317,14 +342,33 @@ def retrieve_user_docs(session_id: str, query: str, k: int = 5) -> List[Document
     if not docs or not vectors:
         return []
 
+    # Normalize allowed_files to a set of strings
+    allowed_set = None
+    if allowed_files:
+        allowed_set = {str(name) for name in allowed_files}
+
     embeddings = _get_upload_embeddings()
     qvec = embeddings.embed_query(query)
 
     scored: List[Tuple[float, Document]] = []
     for doc, vec in zip(docs, vectors):
+        meta = getattr(doc, "metadata", {}) or {}
+        filename = (
+            meta.get("uploaded_file_name")
+            or meta.get("source")
+        )
+
+        # If we have a scope filter and this file is not in it, skip
+        if allowed_set is not None:
+            if not filename or str(filename) not in allowed_set:
+                continue
+
         score = _cosine_similarity(qvec, vec)
         scored.append((score, doc))
-    
+
+    if not scored:
+        return []
+
     # high core = more similar
     scored.sort(key=lambda x: x[0], reverse=True)
     top = scored[:k]
@@ -498,7 +542,8 @@ def run_llm(
     answer_style: str = "Auto",
     use_rag: bool = True,
     mode: str = DEFAULT_MODE,
-    docs_source: str = "both"
+    docs_source: str = "both",
+    docs_scope: Optional[List[str]] = None,
 ):
 
     if not use_rag:
@@ -580,10 +625,18 @@ def run_llm(
         docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
         docs_langchain = mark_collection(docs_langchain, "langchain_docs")
 
+    # Nomalize docs_scope: [] -> None (means "all uploads")
+    allowed_files = docs_scope if docs_scope else None
+
     # Retrieve from user-uploaded docs (in-memory), if selected
     user_docs = []
     if docs_source in ("user", "both"):
-        user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
+        user_docs = retrieve_user_docs(
+            session_id=session_id,
+            query=search_query,
+            k=k,
+            allowed_files=allowed_files,
+        )
         user_docs = mark_collection(user_docs, "user_uploads")
 
     # Merge both sets
@@ -623,6 +676,7 @@ def run_llm_stream(
     use_rag: bool = True,
     mode: str = DEFAULT_MODE,
     docs_source: str = "both",
+    docs_scope: Optional[List[str]] = None,
 ):
     if not use_rag:
         llm = ChatOpenAI(model="gpt-4o-mini", temperature=0, streaming=True)
@@ -711,10 +765,18 @@ def run_llm_stream(
         docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
         docs_langchain = mark_collection(docs_langchain, "langchain_docs")
 
+    # Normalize doc_scope
+    allowed_files = docs_scope if docs_scope else None
+
     # Retrieve from user-uploaded docs (in-memory), if selected
     user_docs = []
     if docs_source in ("user", "both"):
-        user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
+        user_docs = retrieve_user_docs(
+            session_id=session_id,
+            query=search_query,
+            k=k,
+            allowed_files=allowed_files,
+        )
         user_docs = mark_collection(user_docs, "user_uploads")
 
     # Merge both sets
