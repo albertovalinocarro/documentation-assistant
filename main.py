@@ -1,5 +1,6 @@
 from typing import Set
 from dotenv import load_dotenv
+from requests import session
 import streamlit as st
 import streamlit.components.v1 as components
 from backend.core import (
@@ -8,7 +9,8 @@ from backend.core import (
     store,
     evaluate_answer_with_docs,
     register_user_texts,
-    get_user_file_list
+    get_user_file_list,
+    teach_me_file,
 )
 
 
@@ -615,6 +617,62 @@ with st.expander("🧠 Model context inspector", expanded=False):
                 st.markdown(f"- 🔍 **Docs scope:** `{scope_str}`")
             else:
                 st.markdown("- 🔍 **Docs scope:** `all uploads`")
+
+st.divider()
+
+# --- Teach me an uploaded file ---
+with st.expander("🎓 Teach me an uploaded file", expanded=False):
+    session_id = st.session_state.get("session_id")
+
+    if not session_id:
+        st.caption("Session not initialized yet.")
+    else:
+        files = get_user_file_list(session_id)
+
+        if not files:
+            st.caption("No indexed uploads yet for thi session.")
+        else:
+            selected_file = st.selectbox(
+                "Choose a file to learn from",
+                files,
+                key="teach_me_file_choice",
+            )
+
+            teach_mode = st.radio(
+                "What would you liek to generate?",
+                options=["Summary", "Key concepts", "Flashcards"],
+                key="teach_me_task",
+                horizontal=True
+            )
+
+            # Derive backend task string
+            task_map = {
+                "Summary": "summary",
+                "Key concepts": "concepts",
+                "Flashcards": "flashcards",
+            }
+            task = task_map[teach_mode]
+
+            # Read current chat mode & answer style from session_state
+            chat_mode = st.session_state.get("chat_mode", "Docs Tutor")
+            answer_style_label = st.session_state.get("answer_style", "🧩 Auto")
+            style_map = {
+                "🧩 Auto": "Auto",
+                "🌱 Beginner": "Beginner",
+                "🧠 Expert": "Expert",
+            }
+            answer_style = style_map.get(answer_style_label, "Auto")
+
+            if st.button("Generate teaching output", key="teach_me_run", type="primary"):
+                with st.spinner("Generating teaching output..."):
+                    teaching_md = teach_me_file(
+                        session_id=session_id,
+                        filename=selected_file,
+                        task=task,
+                        answer_style=answer_style,
+                        mode=chat_mode,
+                    )
+                st.markdown(teaching_md)
 
 st.divider()
 
