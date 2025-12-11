@@ -1,8 +1,17 @@
 from typing import Set
 from dotenv import load_dotenv
+from requests import session
 import streamlit as st
 import streamlit.components.v1 as components
-from backend.core import run_llm, run_llm_stream, store, evaluate_answer_with_docs, register_user_texts
+from backend.core import (
+    run_llm,
+    run_llm_stream,
+    store,
+    evaluate_answer_with_docs,
+    register_user_texts,
+    get_user_file_list,
+    teach_me_file,
+)
 
 
 load_dotenv()
@@ -252,7 +261,6 @@ with st.sidebar:
 
             # Prepare texts + metadata for registration
             texts_with_meta = []
-
             for f in uploaded_files:
                 filename = f.name
                 lower_name = filename.lower()
@@ -331,6 +339,33 @@ with st.sidebar:
                 st.success(f"Indexed {count} document chunks from your uploads.")
             else:
                 st.caption("No files selected yet.")
+
+        st.divider()
+
+        # File-scoped QA controls
+        st.markdown("🔍 **File scope for questions**")
+
+        available_files = get_user_file_list(st.session_state["session_id"])
+
+        if not available_files:
+            st.caption("No indexed uploads yet for this session.")
+        else:
+            scope_mode = st.radio(
+                "Limit retrieval to specific files?",
+                options=["All uploads", "Choose files"],
+                key= "user_docs_scope_mode",
+            )
+
+            if scope_mode == "Choose files":
+                st.multiselect(
+                    "Use only these files when 'My uploads' or 'Both' is selected:",
+                    options=available_files,
+                    key="user_docs_scope",
+                    help="If you select nothing here, all uploads will be used.",
+                )
+            else:
+                # When 'All uploads' is selected, we conceptually ignore user_docs_scope
+                st.caption("All indexed uploads are eligible.")
 
         st.divider()
 
@@ -571,6 +606,74 @@ with st.expander("🧠 Model context inspector", expanded=False):
                     st.markdown(f"> {snippet}")
                     st.markdown("---")
 
+            # File-Scoped QA Mode
+            docs_source = lr.get("docs_source", "both")
+            docs_scope = lr.get("docs_scope") or []
+
+            st.markdown(f"- 🔍 **Docs source:** `{docs_source}`")
+
+            if docs_scope:
+                scope_str = ", ".join(docs_scope)
+                st.markdown(f"- 🔍 **Docs scope:** `{scope_str}`")
+            else:
+                st.markdown("- 🔍 **Docs scope:** `all uploads`")
+
+st.divider()
+
+# --- Teach me an uploaded file ---
+with st.expander("🎓 Teach me an uploaded file", expanded=False):
+    session_id = st.session_state.get("session_id")
+
+    if not session_id:
+        st.caption("Session not initialized yet.")
+    else:
+        files = get_user_file_list(session_id)
+
+        if not files:
+            st.caption("No indexed uploads yet for thi session.")
+        else:
+            selected_file = st.selectbox(
+                "Choose a file to learn from",
+                files,
+                key="teach_me_file_choice",
+            )
+
+            teach_mode = st.radio(
+                "What would you liek to generate?",
+                options=["Summary", "Key concepts", "Flashcards"],
+                key="teach_me_task",
+                horizontal=True
+            )
+
+            # Derive backend task string
+            task_map = {
+                "Summary": "summary",
+                "Key concepts": "concepts",
+                "Flashcards": "flashcards",
+            }
+            task = task_map[teach_mode]
+
+            # Read current chat mode & answer style from session_state
+            chat_mode = st.session_state.get("chat_mode", "Docs Tutor")
+            answer_style_label = st.session_state.get("answer_style", "🧩 Auto")
+            style_map = {
+                "🧩 Auto": "Auto",
+                "🌱 Beginner": "Beginner",
+                "🧠 Expert": "Expert",
+            }
+            answer_style = style_map.get(answer_style_label, "Auto")
+
+            if st.button("Generate teaching output", key="teach_me_run", type="primary"):
+                with st.spinner("Generating teaching output..."):
+                    teaching_md = teach_me_file(
+                        session_id=session_id,
+                        filename=selected_file,
+                        task=task,
+                        answer_style=answer_style,
+                        mode=chat_mode,
+                    )
+                st.markdown(teaching_md)
+
 st.divider()
 
 # --- 💬 Main chat area ---
@@ -769,6 +872,12 @@ if send_clicked and prompt.strip():
     }
     docs_source = docs_source_map.get(docs_source_label, "both")
 
+    # File-scoped QA: derive docs_scope
+    if scope_mode == "Choose files":
+        docs_scope = st.session_state.get("users_docs_scope", [])
+    else:
+        docs_scope = [] # empty list == "all uploads" on the backend
+    
     # Use the correct key for answer style
     answer_style_label = st.session_state.get("answer_style_label", "🧩 Auto")
     style_map = {
@@ -821,6 +930,7 @@ if send_clicked and prompt.strip():
                 use_rag=use_rag,
                 mode=chat_mode,
                 docs_source=docs_source,
+                docs_scope=docs_scope,
             ):
                 if event["type"] == "chunk":
                     if first_chunk:
@@ -904,6 +1014,7 @@ if send_clicked and prompt.strip():
                     use_rag=use_rag,
                     mode=chat_mode,
                     docs_source=docs_source,
+                    docs_scope=docs_scope,
                 )
             
             sources_md = render_sources_markdown(response["source_documents"])

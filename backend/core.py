@@ -2,7 +2,7 @@ import os
 
 from dotenv import load_dotenv
 
-from typing import Dict, List, Tuple, Any
+from typing import Dict, List, Tuple, Any, Optional
 from langchain_core.documents import Document
 #from langchain_core.tools import retriever
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
@@ -210,6 +210,88 @@ def evaluate_answer_with_docs(answer: str, docs) -> str:
     # We expect markdown text we can show directly
     return getattr(result, "content", str(result))
 
+# Teach me file main backend function
+def teach_me_file (
+    session_id: str,
+    filename: str,
+    task: str = "summary", # summary | concepts | flashcards
+    answer_style: str = "Auto",
+    mode: str = DEFAULT_MODE,
+) -> str:
+    """
+    Generate a teaching-style output for a single uploaded file.
+
+    task:
+      - "summary"   -> overall summary
+      - "concepts"  -> key concepts with explanations
+      - "flashcards"-> Q&A flashcards
+    """
+    docs = get_user_docs_for_file(session_id, filename)
+    if not docs:
+        return f"⚠️ I couldn't find any indexed content for the file `{filename}` in this session."
+
+    docs_block = build_file_docs_block(docs, max_chars=6000)
+
+    style_instructions = make_style_instructions(answer_style)
+    mode_instructions = make_model_instructions(mode)
+
+    # Map task to instructions
+    task = (task or "sumamry").lower()
+
+    if task == "concepts":
+        task_instructions = (
+            "1. Extract the main concepts or topics from this document.\n"
+            "2. For each concept, give a short name and a 1–3 sentence explanation.\n"
+            "3. Present the result as a markdown list, with each concept as a bullet point.\n"
+        )
+        heading = f"Key concepts from `{filename}`"
+    elif task == "flashcards":
+        task_instructions = (
+            "Create a set of Q&A flashcards to help someone study this document.\n"
+            "- Each flashcard should have a clear question and a concise answer.\n"
+            "- Focus on the most important ideas, definitions, and relationships.\n"
+            "- Present them as a markdown list using this format:\n"
+            "  - **Q:** ...\n"
+            "    **A:** ...\n"
+        )
+        heading = f"Flashcards for `{filename}`"
+    else:
+        # Default: summary
+        task_instructions = (
+            "Write a clear, concise summary of the document.\n"
+            "- Capture the main purpose and structure.\n"
+            "- Highlight the most important ideas.\n"
+            "- Use short paragraphs and markdown headings if helpful.\n"
+        )
+        heading = f"Summary of `{filename}`"
+
+    prompt_text = f"""
+        You are a helpful tutor working with an uploaded document.
+
+        Mode behavior:
+        {mode_instructions}
+
+        Answer style instructions:
+        {style_instructions}
+
+        Your task:
+        {task_instructions}
+
+        You must base your answer ONLY on the following excerpts from the document `{filename}`:
+
+        ---
+        {docs_block}
+        ---
+
+        Now produce your answer in markdown, starting with a top-level heading:
+
+        # {heading}
+    """
+
+    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+    result = llm.invoke(prompt_text)
+    return getattr(result, "content", str(result))
+
 # Helper for Singleton embeddings for uploads
 def _get_upload_embeddings():
     """
@@ -279,6 +361,88 @@ def get_user_docs(session_id: str) -> List[Document]:
     """
     return user_docs_store.get(session_id, {}).get("docs", [])
 
+# Helper to list uploaded filenames per session
+def get_user_file_list(session_id: str) -> List[str]:
+    """
+    Return a sorted list of unique upload file names for this session.
+    """
+    bucket = user_docs_store.get(session_id, {})
+    docs: List[Document] = bucket.get("docs", {})
+    names = set()
+
+    for doc in docs:
+        meta = getattr(docs, "metadata", {}) or {}
+        name = (
+            meta.get("upload_file_name")
+            or meta.get("source")
+        )
+        if name:
+            names.add(str(name))
+
+    return sorted(names)
+
+# Helper to get all chunks for a given filename
+def get_user_docs_for_file(session_id: str, filename:str) -> List[Document]:
+    """
+    Return all user-uploaded Document chunks for a specific file
+    in this session.
+    """
+    bucket = user_docs_store.get(session_id, {})
+    docs: List[Document] = bucket.get("docs", [])
+    result: List[Document] = []
+
+    for doc in docs:
+        meta = getattr(doc, "metadata", {}) or {}
+        name = meta.get("uploaded_file_name") or meta.get("source")
+        if name and str(name) == str(filename):
+            result.append(docs)
+
+    return result
+
+# Helper to build a docs block for one file
+def build_file_docs_block(docs: List[Document], max_chars: int = 6000) -> str:
+    """
+    Build a compact textual block from a list of Document chunks
+    for a single file, sorted by chunk_index to preserve order.
+    """
+    if not docs:
+        return "No document content available."
+
+    # Sort by chunk_index if available
+    def _chunk_key(d: Document):
+        meta = getattr(d, "metadata", {}) or {}
+        return meta.get("chunk_index", 0)
+
+    sorted_docs = sorted(docs, key=_chunk_key)
+
+    parts = []
+    used = 0
+
+    for d in sorted_docs:
+        meta = getattr(d, "metadata", {}) or {}
+        chunk_idx = meta.get("chunk_index")
+        total_chunks = meta.get("total_chunks")
+
+        header = ""
+        if chunk_idx is not None and total_chunks is not None:
+            header = f"[chunk {chunk_idx}/{total_chunks}]\n"
+
+        content = (d.page_content or "").strip()
+        snippet = f"{header}{content}\n\n"
+
+        if used + len(snippet) > max_chars:
+            remaining = max_chars -used
+            if remaining <= 0:
+                break
+            snippet = snippet[:remaining]
+            parts.append(snippet)
+            break
+
+        parts.append(snippet)
+        used += len(snippet)
+
+    return "".join(parts).strip() if parts else "No document content available."
+
 
 def _cosine_similarity(vec_a, vec_b) -> float:
     """Compute cosine similarity between two 1D lists of floats."""
@@ -301,11 +465,17 @@ def _cosine_similarity(vec_a, vec_b) -> float:
     return dot / ((norm_a ** 0.5) * (norm_b ** 0.5))
 
 # Retrieval function
-def retrieve_user_docs(session_id: str, query: str, k: int = 5) -> List[Document]:
+def retrieve_user_docs(
+    session_id: str,
+    query: str,
+    k: int = 5,
+    allowed_files: Optional[List[str]] = None,
+) -> List[Document]:
     """
     Retrieve up to k user-uploaded documents most similar to the query.
 
-    This is a simple cosine-similarity search over in-memory embeddings.
+    If allowed_files is provided, only consider docs whose uploaded_file_name
+    (or source) is in that list.
     """
     bucket = user_docs_store.get(session_id, {})
     if not bucket:
@@ -317,14 +487,33 @@ def retrieve_user_docs(session_id: str, query: str, k: int = 5) -> List[Document
     if not docs or not vectors:
         return []
 
+    # Normalize allowed_files to a set of strings
+    allowed_set = None
+    if allowed_files:
+        allowed_set = {str(name) for name in allowed_files}
+
     embeddings = _get_upload_embeddings()
     qvec = embeddings.embed_query(query)
 
     scored: List[Tuple[float, Document]] = []
     for doc, vec in zip(docs, vectors):
+        meta = getattr(doc, "metadata", {}) or {}
+        filename = (
+            meta.get("uploaded_file_name")
+            or meta.get("source")
+        )
+
+        # If we have a scope filter and this file is not in it, skip
+        if allowed_set is not None:
+            if not filename or str(filename) not in allowed_set:
+                continue
+
         score = _cosine_similarity(qvec, vec)
         scored.append((score, doc))
-    
+
+    if not scored:
+        return []
+
     # high core = more similar
     scored.sort(key=lambda x: x[0], reverse=True)
     top = scored[:k]
@@ -498,7 +687,8 @@ def run_llm(
     answer_style: str = "Auto",
     use_rag: bool = True,
     mode: str = DEFAULT_MODE,
-    docs_source: str = "both"
+    docs_source: str = "both",
+    docs_scope: Optional[List[str]] = None,
 ):
 
     if not use_rag:
@@ -580,10 +770,18 @@ def run_llm(
         docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
         docs_langchain = mark_collection(docs_langchain, "langchain_docs")
 
+    # Nomalize docs_scope: [] -> None (means "all uploads")
+    allowed_files = docs_scope if docs_scope else None
+
     # Retrieve from user-uploaded docs (in-memory), if selected
     user_docs = []
     if docs_source in ("user", "both"):
-        user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
+        user_docs = retrieve_user_docs(
+            session_id=session_id,
+            query=search_query,
+            k=k,
+            allowed_files=allowed_files,
+        )
         user_docs = mark_collection(user_docs, "user_uploads")
 
     # Merge both sets
@@ -623,6 +821,7 @@ def run_llm_stream(
     use_rag: bool = True,
     mode: str = DEFAULT_MODE,
     docs_source: str = "both",
+    docs_scope: Optional[List[str]] = None,
 ):
     if not use_rag:
         llm = ChatOpenAI(model="gpt-4o-mini", temperature=0, streaming=True)
@@ -711,10 +910,18 @@ def run_llm_stream(
         docs_langchain = filter_docs_by_score(docs_langchain, threshold=score_threshold)
         docs_langchain = mark_collection(docs_langchain, "langchain_docs")
 
+    # Normalize doc_scope
+    allowed_files = docs_scope if docs_scope else None
+
     # Retrieve from user-uploaded docs (in-memory), if selected
     user_docs = []
     if docs_source in ("user", "both"):
-        user_docs = retrieve_user_docs(session_id=session_id, query=search_query, k=k)
+        user_docs = retrieve_user_docs(
+            session_id=session_id,
+            query=search_query,
+            k=k,
+            allowed_files=allowed_files,
+        )
         user_docs = mark_collection(user_docs, "user_uploads")
 
     # Merge both sets
