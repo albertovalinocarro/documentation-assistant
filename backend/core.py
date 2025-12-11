@@ -210,6 +210,88 @@ def evaluate_answer_with_docs(answer: str, docs) -> str:
     # We expect markdown text we can show directly
     return getattr(result, "content", str(result))
 
+# Teach me file main backend function
+def teach_me_file (
+    session_id: str,
+    filename: str,
+    task: str = "summary", # summary | concepts | flashcards
+    answer_style: str = "Auto",
+    mode: str = DEFAULT_MODE,
+) -> str:
+    """
+    Generate a teaching-style output for a single uploaded file.
+
+    task:
+      - "summary"   -> overall summary
+      - "concepts"  -> key concepts with explanations
+      - "flashcards"-> Q&A flashcards
+    """
+    docs = get_user_docs_for_file(session_id, filename)
+    if not docs:
+        return f"⚠️ I couldn't find any indexed content for the file `{filename}` in this session."
+
+    docs_block = build_file_docs_block(docs, max_chars=6000)
+
+    style_instructions = make_style_instructions(answer_style)
+    mode_instructions = make_model_instructions(mode)
+
+    # Map task to instructions
+    task = (task or "sumamry").lower()
+
+    if task == "concepts":
+        task_instructions = (
+            "1. Extract the main concepts or topics from this document.\n"
+            "2. For each concept, give a short name and a 1–3 sentence explanation.\n"
+            "3. Present the result as a markdown list, with each concept as a bullet point.\n"
+        )
+        heading = f"Key concepts from `{filename}`"
+    elif task == "flashcards":
+        task_instructions = (
+            "Create a set of Q&A flashcards to help someone study this document.\n"
+            "- Each flashcard should have a clear question and a concise answer.\n"
+            "- Focus on the most important ideas, definitions, and relationships.\n"
+            "- Present them as a markdown list using this format:\n"
+            "  - **Q:** ...\n"
+            "    **A:** ...\n"
+        )
+        heading = f"Flashcards for `{filename}`"
+    else:
+        # Default: summary
+        task_instructions = (
+            "Write a clear, concise summary of the document.\n"
+            "- Capture the main purpose and structure.\n"
+            "- Highlight the most important ideas.\n"
+            "- Use short paragraphs and markdown headings if helpful.\n"
+        )
+        heading = f"Summary of `{filename}`"
+
+    prompt_text = f"""
+        You are a helpful tutor working with an uploaded document.
+
+        Mode behavior:
+        {mode_instructions}
+
+        Answer style instructions:
+        {style_instructions}
+
+        Your task:
+        {task_instructions}
+
+        You must base your answer ONLY on the following excerpts from the document `{filename}`:
+
+        ---
+        {docs_block}
+        ---
+
+        Now produce your answer in markdown, starting with a top-level heading:
+
+        # {heading}
+    """
+
+    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+    result = llm.invoke(prompt_text)
+    return getattr(result, "content", str(result))
+
 # Helper for Singleton embeddings for uploads
 def _get_upload_embeddings():
     """
@@ -298,6 +380,69 @@ def get_user_file_list(session_id: str) -> List[str]:
             names.add(str(name))
 
     return sorted(names)
+
+# Helper to get all chunks for a given filename
+def get_user_docs_for_file(session_id: str, filename:str) -> List[Document]:
+    """
+    Return all user-uploaded Document chunks for a specific file
+    in this session.
+    """
+    bucket = user_docs_store.get(session_id, {})
+    docs: List[Document] = bucket.get("docs", [])
+    result: List[Document] = []
+
+    for doc in docs:
+        meta = getattr(doc, "metadata", {}) or {}
+        name = meta.get("uploaded_file_name") or meta.get("source")
+        if name and str(name) == str(filename):
+            result.append(docs)
+
+    return result
+
+# Helper to build a docs block for one file
+def build_file_docs_block(docs: List[Document], max_chars: int = 6000) -> str:
+    """
+    Build a compact textual block from a list of Document chunks
+    for a single file, sorted by chunk_index to preserve order.
+    """
+    if not docs:
+        return "No document content available."
+
+    # Sort by chunk_index if available
+    def _chunk_key(d: Document):
+        meta = getattr(d, "metadata", {}) or {}
+        return meta.get("chunk_index", 0)
+
+    sorted_docs = sorted(docs, key=_chunk_key)
+
+    parts = []
+    used = 0
+
+    for d in sorted_docs:
+        meta = getattr(d, "metadata", {}) or {}
+        chunk_idx = meta.get("chunk_index")
+        total_chunks = meta.get("total_chunks")
+
+        header = ""
+        if chunk_idx is not None and total_chunks is not None:
+            header = f"[chunk {chunk_idx}/{total_chunks}]\n"
+
+        content = (d.page_content or "").strip()
+        snippet = f"{header}{content}\n\n"
+
+        if used + len(snippet) > max_chars:
+            remaining = max_chars -used
+            if remaining <= 0:
+                break
+            snippet = snippet[:remaining]
+            parts.append(snippet)
+            break
+
+        parts.append(snippet)
+        used += len(snippet)
+
+    return "".join(parts).strip() if parts else "No document content available."
+
 
 def _cosine_similarity(vec_a, vec_b) -> float:
     """Compute cosine similarity between two 1D lists of floats."""
