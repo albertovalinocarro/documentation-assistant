@@ -73,7 +73,7 @@ def mark_collection(docs, collection_name: str):
     for doc in docs:
         meta = dict(getattr(doc, "metadata", {}) or {})
         meta.setdefault("collection", collection_name)
-        marked.append(Document(page_content=doc.apge_content, metadata=meta))
+        marked.append(Document(page_content=doc.page_content, metadata=meta))
     return marked
 
 # Closure factory to make score filter configurable in filter_docs_by_score
