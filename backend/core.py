@@ -1,4 +1,5 @@
 import os
+import json
 
 from dotenv import load_dotenv
 
@@ -10,7 +11,6 @@ from langchain_pinecone import PineconeVectorStore
 from langchain_core.prompts import ChatPromptTemplate
 #from langchain_core.runnables import RunnablePassthrough
 from langchain_core.output_parsers import StrOutputParser
-from langchain_core.documents import Document
 # modern memory helpers
 from langchain_core.chat_history import InMemoryChatMessageHistory
 from langchain_core.runnables.history import RunnableWithMessageHistory
@@ -209,6 +209,76 @@ def evaluate_answer_with_docs(answer: str, docs) -> str:
     result = eval_llm.invoke(prompt_text)
     # We expect markdown text we can show directly
     return getattr(result, "content", str(result))
+
+# Helper to feed the question and the file list into a small model.
+# + Asks for a JSON response with "strategy" and "filename".
+# + Parses it and normalizes.
+def decide_agent_action(
+    query: str,
+    user_files: List[str],
+) -> Dict[str, Any]:
+    f"""
+    Use a small LLM to choose an agetn strategy.
+
+    Returns a dict like:
+        {
+            "strategy": "llm_only" | "rag_langchain" | "rag_user" | "rag_both" | "teach_file",
+            "filename": "<optional filename for teach_file or rag_user scoped>",
+        }
+    """
+    files_block = "\n".join(f"- {name}" for name in user_files) if user_files else "None"
+
+    prompt = ChatPromptTemplate.from_template(
+        """
+        You are a routing assistant deciding how to answer a developer's question.
+
+        Available strategies:
+
+        1. "llm_only"      -> Use only the model, no external documents.
+        2. "rag_langchain" -> Use LangChain documentation only.
+        3. "rag_user"      -> Use the user's uploaded documents only.
+        4. "rag_both"      -> Use both LangChain documentation and the user's uploads.
+        5. "teach_file"    -> Run a teaching pass (summary/concepts/flashcards style) on the single most relevant uploaded file.
+
+        Guidance:
+        - If the question is general about LangChain, models, or concepts: prefer "rag_langchain" or "rag_both".
+        - If the question clearly references the user's file (by name or content), prefer "rag_user" or "teach_file".
+        - If the question asks to "teach", "summarize my file", or "make flashcards", prefer "teach_file".
+        - If there are no uploaded files, do NOT choose "rag_user" or "teach_file".
+        - Use "llm_only" only when retrieval is clearly not needed.
+
+        User uploaded files (if any):
+        {files_block}
+
+        User question:
+        {question}
+
+        Respond with a single JSON object on one line, NO extra text, in this format:
+        {"strategy": "...", "filename": "<filename or empty string if not needed>"}
+        """
+    )
+
+    chain = prompt | ChatOpenAI(model="gpt-4o-mini", temperature=0) | StrOutputParser()
+    raw = chain.invoke({"question": query, "files_block": files_block}).strip()
+
+    # Try parse JSON, be defensive
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("Not a dict")
+    except Exception:
+        # Fallback: default to RAG both
+        return {"strategy": "rag_both", "filename": ""}
+
+    strategy = str(data.get("strategy", "rag_both")).lower()
+    filename = str(data.get("filename", "")).strip()
+
+    # Normalize
+    allowed_strategies = {"llm_only", "rag_langchain", "rag_user", "rag_both", "teach_file"}
+    if strategy not in allowed_strategies:
+        strategy = "rag_both"
+
+    return {"strategy": strategy, "filename": filename}
 
 # Teach me file main backend function
 def teach_me_file (
@@ -677,6 +747,147 @@ def _setup_rag(
     )
 
     return with_history, retriever, rephrase_chain
+
+# Function that Looks up uploaded files, asks decide_agent_action, calls either run_llm or teach_me_file, returns a dict similar to run_llms output.
+def run_agent(
+    query: str,
+    session_id: str,
+    k: int = 5,
+    use_mmr: bool = True,
+    score_threshold: float = 0.55,
+    answer_style: str = "Auto",
+    mode: str = DEFAULT_MODE,
+) -> Dict[str, Any]:
+    """
+    High-level 'agent' entry point that chooses a strategy and
+    calls the appropriate underlying function.
+
+    Returns a dict with:
+      {
+        "answer": <markdown string>,
+        "source_documents": <list[Document]>,
+        "strategy": <chosen strategy string>,
+        "filename": <optional filename>,
+      }
+    """
+    # Collect user files for context
+    user_files = get_user_file_list(session_id)
+
+    # Decide strategy
+    decision = decide_agent_action(query, user_files)
+    strategy = decision.get("strategy", "rag_both")
+    filename = decision.get("filename", "").strip()
+
+    # Normalize filename: if router picked a file that doesn't exist, ignore it
+    if filename and filename not in user_files:
+        filename = ""
+
+    # Execute based on strategy
+    # Common kwargs for run_llm
+    llm_kwargs = dict(
+        query=query,
+        session_id=session_id,
+        k=k,
+        use_mmr=use_mmr,
+        score_threshold=score_threshold,
+        answer_style=answer_style,
+        mode=mode
+    )
+
+    # Case A: LLM-only
+    if strategy == "llm_only":
+        response = run_llm(use_rag=False, docs_source="both", docs_scope=None, **llm_kwargs)
+        return {
+            "answer": response["answer"],
+            "source_documents": response.get("source_docuemtns", []),
+            "strategy": strategy,
+            "filename": ""
+        }
+
+    # Case B: RAG on LangChain docs only
+    if strategy == "rag_langchain":
+        response = run_llm(
+            use_rag=True,
+            docs_source="langchain",
+            docs_scope=None,
+            **llm_kwargs,
+        )
+        return {
+            "answer": response["answer"],
+            "source_documents": response.get("source_documents", []),
+            "strategy:": strategy,
+            "filename": "",
+
+        }
+        
+    # Case C: RAG on user uploads only
+    if strategy == "rag_user":
+        docs_scope=[filename] if filename else None
+        response = run_llm(
+            use_rag=True,
+            docs_source="both",
+            docs_scope=docs_scope,
+            **llm_kwargs,
+        )
+        return {
+            "answer": response["answer"],
+            "source_documents": response.get("source_documents", []),
+            "strategy": strategy,
+            "filename": filename,
+        }
+        
+    #Case E: Teach file (if no valid file, fallback to RAG both)
+    if strategy == "teach_file" and user_files:
+        # fall_back: pick first file
+        filename = user_files[0]
+        
+        if not filename:
+            # no uploads at all; fall back to rag_both
+            response = run_llm(
+                use_rag=True,
+                docs_source="both",
+                docs_scope=None,
+                **llm_kwargs,
+            )
+            return {
+                "answer": response["answer"],
+                "source_docuemnts": response.get("source_docuemnts", []),
+                "strategy": "rag_both",
+                "filename": "",
+            }
+            
+        # Use teach_me_file for this file
+        teaching_md = teach_me_file(
+            session_id=session_id,
+            filename=filename,
+            task="summary", # first version: summary; you can extend later#
+            answer_style=answer_style,
+            mode=mode,
+        )
+        
+        # For sources, return all chunks for this file
+        docs = get_user_docs_for_file(session_id, filename)
+        return {
+            "answer": teaching_md,
+            "source_documents": docs,
+            "strategy": strategy,
+            "filename": filename,
+        }
+            
+    # Fallback: treat as rag_both
+    response = run_llm(
+        use_rag=True,
+        docs_source="both",
+        docs_scope=None,
+        **llm_kwargs,
+    )
+    return {
+        "answer": response["answer"],
+        "source_documents": response.get("source_documents", []),
+        "strategy": "rag_both",
+        "filename": "",
+    }
+
 
 def run_llm(
     query: str,
