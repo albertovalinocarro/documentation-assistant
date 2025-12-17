@@ -254,7 +254,7 @@ def decide_agent_action(
         {question}
 
         Respond with a single JSON object on one line, NO extra text, in this format:
-        {"strategy": "...", "filename": "<filename or empty string if not needed>"}
+        {{"strategy": "...", "filename": "<filename or empty string if not needed>"}}
         """
     )
 
