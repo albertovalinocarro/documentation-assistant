@@ -3,6 +3,8 @@ from dotenv import load_dotenv
 from requests import session
 import streamlit as st
 import streamlit.components.v1 as components
+import re
+import html
 from backend.core import (
     run_llm,
     run_llm_stream,
@@ -858,6 +860,112 @@ def render_bubble(role: str, content_md: str):
                 ''',
                 unsafe_allow_html=True
             )
+
+# Helper to build a citation map based on docs ordering (matches [1]..[N])
+def build_citation_map(docs):
+    """ 
+    Build a map: citation_number -> {title, origin, snippet, anchor}
+    The numbering matches your [1], [2], [3] context numbering.
+    """
+    citation_map = {}
+    
+    for idx, doc in enumerate(docs or [], 1):
+        meta = getattr(doc, "metadata", {}) or {}
+        
+        raw_source = (
+            meta.get("source")
+            or meta.get("path")
+            or meta.get("file_name")
+            or "Unknown source"
+        )
+        title = meta.get("title") or str(raw_source).split("/")[-1]
+        
+        collection = meta.get("collection")
+        if collection == "user_uploads":
+            origin_label = "🗂️ My uploads"
+        elif collection == "langchain_docs":
+            origin_label = "📘 LangChain docs"
+        else:
+            origin_label = "📚 Other"
+            
+        snippet = (getattr(doc, "page_content", "") or "").strip().replace("\n", " ")
+        if len(snippet) > 240:
+            snippet = snippet[:240] + "..."
+            
+        citation_map[idx] = {
+            "title": title,
+            "origin": origin_label,
+            "snippet": snippet,
+            "anchor": f"source-{idx}",
+        }
+        
+    return citation_map
+               
+# Helper to build a decorated answer where citations are clickable + hoverable
+def decorate_answer_with_citations(answer: str, citation_map: dict) -> str:
+    """
+    Convert [1] citations into HTML anchors with tooltips:
+      <a href="#src-1" title="...">[1]</a>
+
+    Returns HTML string. Must be rendered with unsafe_allow_html=True.
+    """
+    if not answer or not citation_map:
+        return html.escape(answer or "")
+    
+    # Escape the answer first to avoid HTML injection
+    escaped = html.escape(answer)
+    
+    # Replace [n] with tooltip links
+    pattern = re.compile(r"\[(\d+)\]")
+    
+    def repl(match):
+        n = int(match.group(1))
+        info = citation_map.get(n)
+        if not info:
+            return match.group(0)  # no change, leave as plain [n] if unknown
+        
+        tooltip = f"{info['origin']} — {info['title']} — {info['snippet']}"
+        tooltip = html.escape(tooltip)
+        
+        # clickable link to anchor in sources
+        return (
+            f'<a href="#{info["anchor"]}" '
+            f'title="{tooltip}" '
+            f'style="text-decoration:none; font-weight:600;">'
+            f'[{n}]</a>'
+        )
+        
+    return pattern.sub(repl, escaped)
+
+# Helper to build a sources panel with anchor targets
+def render_sources_panel(docs, citation_map: dict):
+    """
+    Right-side sources panel with anchors.
+    """
+    if not docs:
+        st.caption("No sources.")
+        return
+    
+    for i, doc in enumerate(docs, 1):
+        info = citation_map.get(i, {})
+        anchor = info.get("anchor", f"src-{i}")
+        title = info.get("title", f"Source {i}")
+        origin = info.get("origin", "Unknown origin")
+        snippet = info.get("snippet", "")
+        
+        # Anchor target
+        st.markdown(f'<div id="{anchor}"></div>', unsafe_allow_html=True)
+        
+        with st.expander(f"📄 [{i}]: {title} - {origin}", expanded=False):
+            st.markdown(f"**Snippet:** {snippet}")
+            meta = getattr(doc, "metadata", {}) or {}
+            score = meta.get("score")
+            if isinstance(score, (int, float)):
+                st.markdown(f"- **Similarity score:** `{score:.3f}`")
+            source = meta.get("source") or meta.get("path") or meta.get("file_name")
+            if source:
+                st.markdown(f"- **Source:** `{source}`")
+    
 
 # --- Handle prompt submission ---
 if send_clicked and prompt.strip():
