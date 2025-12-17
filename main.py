@@ -888,6 +888,8 @@ if send_clicked and prompt.strip():
     docs_source = docs_source_map.get(docs_source_label, "both")
 
     # File-scoped QA: derive docs_scope
+    scope_mode = st.session_state.get("user_docs_scope_mode", "All uploads")
+    
     if scope_mode == "Choose files":
         docs_scope = st.session_state.get("users_docs_scope", [])
     else:
