@@ -73,7 +73,7 @@ def mark_collection(docs, collection_name: str):
     for doc in docs:
         meta = dict(getattr(doc, "metadata", {}) or {})
         meta.setdefault("collection", collection_name)
-        marked.append(Document(page_content=doc.apge_content, metadata=meta))
+        marked.append(Document(page_content=doc.page_content, metadata=meta))
     return marked
 
 # Closure factory to make score filter configurable in filter_docs_by_score
@@ -217,7 +217,7 @@ def decide_agent_action(
     query: str,
     user_files: List[str],
 ) -> Dict[str, Any]:
-    f"""
+    """
     Use a small LLM to choose an agetn strategy.
 
     Returns a dict like:
@@ -254,7 +254,7 @@ def decide_agent_action(
         {question}
 
         Respond with a single JSON object on one line, NO extra text, in this format:
-        {"strategy": "...", "filename": "<filename or empty string if not needed>"}
+        {{"strategy": "...", "filename": "<filename or empty string if not needed>"}}
         """
     )
 
