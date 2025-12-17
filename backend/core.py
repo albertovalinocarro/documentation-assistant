@@ -217,7 +217,7 @@ def decide_agent_action(
     query: str,
     user_files: List[str],
 ) -> Dict[str, Any]:
-    f"""
+    """
     Use a small LLM to choose an agetn strategy.
 
     Returns a dict like:
