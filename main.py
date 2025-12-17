@@ -906,6 +906,12 @@ if send_clicked and prompt.strip():
 
     if agent_mode:
         # --- Agent mode: non-straming-only ---
+        # Ensure history list exists
+        st.session_state.setdefault("chat_history", [])
+
+        # Append user message (if not already appended)
+        st.session_state["chat_history"].append(("user", prompt))
+    
         with st.chat_message("assistant"):
             with st.spinner("Agent is choosing a strategy and answering..."):
                 agent_response = run_agent(
@@ -936,6 +942,9 @@ if send_clicked and prompt.strip():
             sources_md = render_sources_markdown(docs)
             with st.expander("📚 Sources", expanded=False):
                 st.markdown(sources_md)
+                
+            # Persist assistant message for future reruns / history UI
+            st.session_state["chat_history"].append(("assistant", answer))
                 
             # Store retrieval info for inspector
             st.session_state["last_retrieval"] = {
