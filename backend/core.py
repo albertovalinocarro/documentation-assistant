@@ -51,15 +51,17 @@ store = {}
 user_docs_store: Dict[str, Dict[str, Any]] = {}
 
 # HELPERS
-# Only keep docuemnts with high similarity
+# Only keep Documents with high similarity
 def filter_docs_by_score(docs, threshold=0.55):
     """
-    Keep only docuemnts with similarities >= threshold.
+    Keep only Documents with similarities >= threshold.
     """
     filtered = []
     for doc in docs:
         score = doc.metadata.get("score")
-        if score is None or score >= threshold:
+        if score is None:
+            filtered.append(doc)
+        elif score >= threshold:
             filtered.append(doc)
     return filtered
 
@@ -97,7 +99,7 @@ def format_docs_for_prompt(docs):
             chunk_info = f" (chunk {chunk_idx}/{total_chunks})"
 
         content = doc.page_content
-        lines.append(f"[{i}] (Source: {title})\n{content}")
+        lines.append(f"[{i}] (Source: {title}{chunk_info})\n{content}")
     return "\n\n".join(lines)
 
 # Map the style and pass it into instructions
@@ -147,7 +149,7 @@ def summarize_docs_for_eval(docs, max_chars: int = 4000) -> str:
 
     for i, doc in enumerate(docs, 1):
         meta = getattr(doc, "metadata", {}) or {}
-        title = meta.get("title") or meta.get("source") or f"Docuemnt {i}"
+        title = meta.get("title") or meta.get("source") or f"Document {i}"
         content = (doc.page_content or "").strip()
 
         snippet = f"[{i}] {title}\n{content}\n"
@@ -263,6 +265,10 @@ def decide_agent_action(
 
     # Try parse JSON, be defensive
     try:
+        raw = raw.strip()
+        if raw.startswith("```"):
+            raw = raw.strip()
+            raw = raw.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError("Not a dict")
@@ -306,7 +312,7 @@ def teach_me_file (
     mode_instructions = make_model_instructions(mode)
 
     # Map task to instructions
-    task = (task or "sumamry").lower()
+    task = (task or "summary").lower()
 
     if task == "concepts":
         task_instructions = (
@@ -409,7 +415,7 @@ def register_user_texts(session_id: str, texts_with_meta: List[Tuple[str, dict]]
             chunk_meta = dict(base_meta)
             chunk_meta["chunk_index"] = idx
             chunk_meta["total_chunks"] = total_chunks
-            docs.append(Document(page_content=text, metadata=chunk_meta))
+            docs.append(Document(page_content=chunk, metadata=chunk_meta))
 
     if not docs:
         return 0
@@ -437,15 +443,13 @@ def get_user_file_list(session_id: str) -> List[str]:
     Return a sorted list of unique upload file names for this session.
     """
     bucket = user_docs_store.get(session_id, {})
-    docs: List[Document] = bucket.get("docs", {})
+    docs: List[Document] = bucket.get("docs", [])
     names = set()
 
     for doc in docs:
-        meta = getattr(docs, "metadata", {}) or {}
-        name = (
-            meta.get("upload_file_name")
-            or meta.get("source")
-        )
+        meta = getattr(doc, "metadata", {}) or {}
+        name = meta.get("uploaded_file_name") or meta.get("source")
+        
         if name:
             names.add(str(name))
 
@@ -465,7 +469,7 @@ def get_user_docs_for_file(session_id: str, filename:str) -> List[Document]:
         meta = getattr(doc, "metadata", {}) or {}
         name = meta.get("uploaded_file_name") or meta.get("source")
         if name and str(name) == str(filename):
-            result.append(docs)
+            result.append(doc)
 
     return result
 
@@ -668,13 +672,8 @@ def _setup_rag(
     # Compute the mode instructions (persona)
     mode_instructions = make_model_instructions(mode)
 
+    base_kwargs = {"k": k, "include_metadata": True}
 
-    base_kwargs = {
-        "k": k,
-        "include_metadata": True,
-        "include_scores": True,
-    }
-    
     # Maximal Marginal Relevance OR Vanilla similarity search
     if use_mmr:
         retriever = vectorstore.as_retriever(
@@ -682,7 +681,7 @@ def _setup_rag(
             search_kwargs={
                 **base_kwargs,
                 "fetch_k": max(k * 3, 20), # pull more candidates then filter
-                "lambda_mult": 0.7, # balanace (0.5–0.8 usually best)
+                "lambda_mult": 0.7, # balance (0.5–0.8 usually best)
             }
         )
     else:
@@ -799,7 +798,7 @@ def run_agent(
         response = run_llm(use_rag=False, docs_source="both", docs_scope=None, **llm_kwargs)
         return {
             "answer": response["answer"],
-            "source_documents": response.get("source_docuemtns", []),
+            "source_documents": response.get("source_documents", []),
             "strategy": strategy,
             "filename": ""
         }
@@ -815,7 +814,7 @@ def run_agent(
         return {
             "answer": response["answer"],
             "source_documents": response.get("source_documents", []),
-            "strategy:": strategy,
+            "strategy": strategy,
             "filename": "",
 
         }
@@ -825,7 +824,7 @@ def run_agent(
         docs_scope=[filename] if filename else None
         response = run_llm(
             use_rag=True,
-            docs_source="both",
+            docs_source="user",
             docs_scope=docs_scope,
             **llm_kwargs,
         )
@@ -838,34 +837,18 @@ def run_agent(
         
     #Case E: Teach file (if no valid file, fallback to RAG both)
     if strategy == "teach_file" and user_files:
-        # fall_back: pick first file
-        filename = user_files[0]
-        
         if not filename:
-            # no uploads at all; fall back to rag_both
-            response = run_llm(
-                use_rag=True,
-                docs_source="both",
-                docs_scope=None,
-                **llm_kwargs,
-            )
-            return {
-                "answer": response["answer"],
-                "source_docuemnts": response.get("source_docuemnts", []),
-                "strategy": "rag_both",
-                "filename": "",
-            }
-            
-        # Use teach_me_file for this file
+            filename = user_files[0]
+
+        # Teach file
         teaching_md = teach_me_file(
             session_id=session_id,
             filename=filename,
-            task="summary", # first version: summary; you can extend later#
+            task="summary",
             answer_style=answer_style,
             mode=mode,
         )
-        
-        # For sources, return all chunks for this file
+
         docs = get_user_docs_for_file(session_id, filename)
         return {
             "answer": teaching_md,
