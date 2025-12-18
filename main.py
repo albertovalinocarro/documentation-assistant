@@ -1117,34 +1117,31 @@ if send_clicked and prompt.strip():
                     docs_scope=docs_scope,
                 ):
                     if event["type"] == "chunk":
-                        if first_chunk:
-                            typing_placeholder.empty();
-                            first_chunk = False
-                        
                         full_answer += event["content"]
-
-                        bubble_placeholder.markdown(
-                            f"""
-                            <div class="chat-row left">
-                                <div class="avatar bot">🤖</div>
-                                <div class="bubble bot">{full_answer}</div>
-                            </div>
-                            """,
-                            unsafe_allow_html=True
-                        )
-                    
+                        bubble_placeholder.markdown(full_answer) # plain while streaming
                     elif event["type"] == "end":
-                        docs = event["source_documents"]
+                        final_docs = event.get("source_documents", [])
+                        
+                # After stream ends: render decorated answer + sources panel
+                citation_map = build_citation_map(final_docs)
+                decorated_answer = decorate_answer_with_citations(full_answer, citation_map)
+                
+                col_answer, col_sources = st.columns([3, 2], gap="large")
+                with col_answer:
+                    bubble_placeholder.markdown(decorated_answer, unsafe_allow_html=True)
+                with col_sources:
+                    st.markdown("### 📚 Sources")
+                    render_sources_panel(final_docs, citation_map)
                 
                 # ✅ Normal success path
                 # After streaming finishes → append sources footer
-                sources_md = render_sources_markdown(docs)
+                sources_md = render_sources_markdown(final_docs)
                 full_answer_with_sources = (
                     full_answer + "\n\n**Sources:**\n" +sources_md
                 )
                 # Store in history
                 st.session_state["chat_answer_history"].append(full_answer_with_sources)
-                st.session_state["chat_history"].append(("ai", full_answer_with_sources))
+                st.session_state["chat_history"].append(("ai", full_answer))
 
                 # Store retrieval info for context inspector / debug panel
                 st.session_state["last_retrieval"] = {
