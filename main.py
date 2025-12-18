@@ -596,7 +596,7 @@ with st.expander("🧠 Model context inspector", expanded=False):
                 st.markdown("_No docuemnts were retrieved for the last answer._")
             else:
                 for i, doc in enumerate(docs, 1):
-                    meta = getattr(docs, "metadata", {}) or {}
+                    meta = getattr(doc, "metadata", {}) or {}
                     score = meta.get("score")
                     score_str = (
                         f"{score:.3f}" if isinstance(score, (int, float)) else "N/A"
@@ -822,44 +822,13 @@ def render_sources_markdown(docs) -> str:
 
         # Build markdown line
         if url:
-            line = f"f[{idx}] [{title}]({url}) - _{origin_label}_"
+            line = f"[{idx}] [{title}]({url}) — _{origin_label}_"
         else:
             line = f"[{idx}] `{title}` — _{origin_label}_"
         
         lines.append(line)
 
     return "\n".join(lines) if lines else "No sources found"
-
-
-def render_bubble(role: str, content_md: str):
-    is_user = role in ("human", "user")
-    align_class = "right" if is_user else "left"
-    bubble_class = "user" if is_user else "bot"
-    avatar_class = "user" if is_user else "bot"
-    icon = "🧑‍💻" if is_user else "🤖"
-
-    left, middle, right = st.columns([1, 10, 1])
-    with middle:
-        if is_user:
-            st.markdown(
-                f'''
-                <div class="chat-row {align_class}">
-                    <div class="bubble {bubble_class}">{content_md}</div>
-                    <div class="avatar {avatar_class}">{icon}</div>
-                </div>
-                ''',
-                unsafe_allow_html=True
-            )
-        else:
-            st.markdown(
-                f'''
-                <div class="chat-row {align_class}">
-                    <div class="avatar {avatar_class}">{icon}</div>
-                    <div class="bubble {bubble_class}">{content_md}</div>
-                </div>
-                ''',
-                unsafe_allow_html=True
-            )
 
 # Helper to build a citation map based on docs ordering (matches [1]..[N])
 def build_citation_map(docs):
@@ -900,7 +869,7 @@ def build_citation_map(docs):
         }
         
     return citation_map
-               
+  
 # Helper to build a decorated answer where citations are clickable + hoverable
 def decorate_answer_with_citations(answer: str, citation_map: dict) -> str:
     """
@@ -935,8 +904,8 @@ def decorate_answer_with_citations(answer: str, citation_map: dict) -> str:
             f'[{n}]</a>'
         )
         
-    return pattern.sub(repl, escaped)
-
+    return pattern.sub(repl, escaped) 
+  
 # Helper to build a sources panel with anchor targets
 def render_sources_panel(docs, citation_map: dict):
     """
@@ -965,13 +934,57 @@ def render_sources_panel(docs, citation_map: dict):
             source = meta.get("source") or meta.get("path") or meta.get("file_name")
             if source:
                 st.markdown(f"- **Source:** `{source}`")
+ 
+# Helper
+def render_answer_with_sources(answer: str, docs: list):
+    citation_map = build_citation_map(docs)
+    decorated = decorate_answer_with_citations(answer, citation_map)
     
+    col_answer, col_sources = st.columns([3, 2])
+    with col_answer:
+        st.markdown(decorated, unsafe_allow_html=True)
+    with col_sources:
+        st.markdown("### 📚 Sources")
+        render_sources_panel(docs, citation_map)    
+
+# --- Helper to render chat bubbles ---        
+def render_bubble(role: str, content: str):
+    is_user = role == "user"
+    align_class = "right" if is_user else "left"
+    bubble_class = "user" if is_user else "bot"
+    avatar_class = "user" if is_user else "bot"
+    icon = "🧑‍💻" if is_user else "🤖"
+
+    safe = html.escape(content or "").replace("\n", "<br/>")
+
+    left, middle, right = st.columns([1, 10, 1])
+    with middle:
+        if is_user:
+            st.markdown(
+                f'''
+                <div class="chat-row {align_class}">
+                    <div class="bubble {bubble_class}">{safe}</div>
+                    <div class="avatar {avatar_class}">{icon}</div>
+                </div>
+                ''',
+                unsafe_allow_html=True
+            )
+        else:
+            st.markdown(
+                f'''
+                <div class="chat-row {align_class}">
+                    <div class="avatar {avatar_class}">{icon}</div>
+                    <div class="bubble {bubble_class}">{safe}</div>
+                </div>
+                ''',
+                unsafe_allow_html=True
+            )
 
 # --- Handle prompt submission ---
 if send_clicked and prompt.strip():
     # Save user message in history
     st.session_state["user_prompt_history"].append(prompt)
-    st.session_state["chat_history"].append(("human", prompt))
+    st.session_state["chat_history"].append(("user", prompt))
 
     bubble_placeholder = st.empty()
     scroll_placeholder = st.empty()  # used for auto-scroll JS
@@ -999,12 +1012,12 @@ if send_clicked and prompt.strip():
     scope_mode = st.session_state.get("user_docs_scope_mode", "All uploads")
     
     if scope_mode == "Choose files":
-        docs_scope = st.session_state.get("users_docs_scope", [])
+        docs_scope = st.session_state.get("user_docs_scope", [])
     else:
         docs_scope = [] # empty list == "all uploads" on the backend
     
     # Use the correct key for answer style
-    answer_style_label = st.session_state.get("answer_style_label", "🧩 Auto")
+    answer_style_label = st.session_state.get("answer_style", "🧩 Auto")
     style_map = {
         "🧩 Auto": "Auto",
         "🌱 Beginner": "Beginner",
@@ -1016,9 +1029,6 @@ if send_clicked and prompt.strip():
         # --- Agent mode: non-straming-only ---
         # Ensure history list exists
         st.session_state.setdefault("chat_history", [])
-
-        # Append user message (if not already appended)
-        st.session_state["chat_history"].append(("user", prompt))
     
         with st.chat_message("assistant"):
             with st.spinner("Agent is choosing a strategy and answering..."):
@@ -1037,8 +1047,8 @@ if send_clicked and prompt.strip():
             strategy = agent_response.get("strategy", "unknown")
             filename = agent_response.get("filename", "")
             
-            # Show answer
-            st.markdown(answer)
+            # Show answer + Render sources panel
+            render_answer_with_sources(answer, docs)
             
             # Optional: show a small note about what the agent chose
             info_line = f"🔎 Agent strategy: `{strategy}`"
@@ -1046,11 +1056,6 @@ if send_clicked and prompt.strip():
                 info_line += f", file: `{filename}`"
             st.caption(info_line)
             
-            # Render sources below (reuse your existing render_sources_markdown)
-            sources_md = render_sources_markdown(docs)
-            with st.expander("📚 Sources", expanded=False):
-                st.markdown(sources_md)
-                
             # Persist assistant message for future reruns / history UI
             st.session_state["chat_history"].append(("assistant", answer))
                 
@@ -1099,7 +1104,7 @@ if send_clicked and prompt.strip():
             )
 
             full_answer = ""
-            docs = []
+            final_docs = []
             first_chunk = True
 
             try:
@@ -1122,16 +1127,8 @@ if send_clicked and prompt.strip():
                     elif event["type"] == "end":
                         final_docs = event.get("source_documents", [])
                         
-                # After stream ends: render decorated answer + sources panel
-                citation_map = build_citation_map(final_docs)
-                decorated_answer = decorate_answer_with_citations(full_answer, citation_map)
-                
-                col_answer, col_sources = st.columns([3, 2], gap="large")
-                with col_answer:
-                    bubble_placeholder.markdown(decorated_answer, unsafe_allow_html=True)
-                with col_sources:
-                    st.markdown("### 📚 Sources")
-                    render_sources_panel(final_docs, citation_map)
+                bubble_placeholder.empty()
+                render_answer_with_sources(full_answer, final_docs)
                 
                 # ✅ Normal success path
                 # After streaming finishes → append sources footer
@@ -1141,7 +1138,7 @@ if send_clicked and prompt.strip():
                 )
                 # Store in history
                 st.session_state["chat_answer_history"].append(full_answer_with_sources)
-                st.session_state["chat_history"].append(("ai", full_answer))
+                st.session_state["chat_history"].append(("assistant", full_answer))
 
                 # Store retrieval info for context inspector / debug panel
                 st.session_state["last_retrieval"] = {
@@ -1150,9 +1147,9 @@ if send_clicked and prompt.strip():
                     "use_mmr": use_mmr,
                     "score_threshold": score_threshold,
                     "k": k,
-                    "answer_Style": answer_style,
+                    "answer_style": answer_style,
                     "mode": chat_mode,
-                    "docs": docs,
+                    "docs": final_docs,
                 }
 
             except Exception as e:
@@ -1176,7 +1173,7 @@ if send_clicked and prompt.strip():
 
                 # Add to history so user sees it in the conversation
                 st.session_state["chat_answer_history"].append(error_msg)
-                st.session_state["chat_history"].append(("ai", error_msg))
+                st.session_state["chat_history"].append(("assistant", error_msg))
 
                 # Optional: log to backend console for debugging
                 print("Error in run_llm_stream:", repr(e))
@@ -1198,21 +1195,13 @@ if send_clicked and prompt.strip():
                         docs_scope=docs_scope,
                     )
                 
-                sources_md = render_sources_markdown(response["source_documents"])
-                formatted = f"{response['answer']}\n\n**Sources:**\n{sources_md}"
+                answer = response["answer"]
+                docs = response["source_documents"]
 
-                bubble_placeholder.markdown(
-                    f"""
-                    <div class="chat-row left">
-                        <div class="avatar bot">🤖</div>
-                        <div class="bubble bot">{formatted}</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True
-                )
+                render_answer_with_sources(answer, docs)
 
-                st.session_state["chat_answer_history"].append(formatted)
-                st.session_state["chat_history"].append(("ai", formatted))
+                st.session_state["chat_answer_history"].append(answer)
+                st.session_state["chat_history"].append(("assistant", answer))
 
                 # Store retrieval info for debug panel
                 st.session_state["last_retrieval"] ={
@@ -1222,7 +1211,7 @@ if send_clicked and prompt.strip():
                     "score_threshold": score_threshold,
                     "k": k,
                     "mode": chat_mode,
-                    "docs": docs,
+                    "docs": response["source_documents"],
                 }
 
             except Exception as e:
@@ -1242,7 +1231,7 @@ if send_clicked and prompt.strip():
                 )
 
                 st.session_state["chat_answer_history"].append(error_msg)
-                st.session_state["chat_history"].append(("ai", error_msg))
+                st.session_state["chat_history"].append(("assistant", error_msg))
 
                 print("Error in run_llm:", repr(e))
 
