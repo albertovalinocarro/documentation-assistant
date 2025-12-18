@@ -215,19 +215,7 @@ def evaluate_answer_with_docs(answer: str, docs) -> str:
 # Helper to feed the question and the file list into a small model.
 # + Asks for a JSON response with "strategy" and "filename".
 # + Parses it and normalizes.
-def decide_agent_action(
-    query: str,
-    user_files: List[str],
-) -> Dict[str, Any]:
-    """
-    Use a small LLM to choose an agetn strategy.
-
-    Returns a dict like:
-        {
-            "strategy": "llm_only" | "rag_langchain" | "rag_user" | "rag_both" | "teach_file",
-            "filename": "<optional filename for teach_file or rag_user scoped>",
-        }
-    """
+def decide_agent_action(query: str, user_files: List[str]) -> Dict[str, Any]:
     files_block = "\n".join(f"- {name}" for name in user_files) if user_files else "None"
 
     prompt = ChatPromptTemplate.from_template(
@@ -261,28 +249,45 @@ def decide_agent_action(
     )
 
     chain = prompt | ChatOpenAI(model="gpt-4o-mini", temperature=0) | StrOutputParser()
-    raw = chain.invoke({"question": query, "files_block": files_block}).strip()
+    raw = (chain.invoke({"question": query, "files_block": files_block}) or "").strip()
 
-    # Try parse JSON, be defensive
+    def _extract_json_object(text: str) -> str:
+        """
+        Returns a string containing the first {...} JSON object found in text.
+        Handles ```json fences and accidental extra chatter.
+        """
+        # Remove triple-backtick fences if present (case-insensitive `json`)
+        text = re.sub(r"^\s*```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s*```\s*$", "", text)
+
+        # If it's already pure JSON, great
+        if text.startswith("{") and text.endswith("}"):
+            return text
+
+        # Otherwise, extract the first { ... } block
+        m = re.search(r"\{.*\}", text, flags=re.DOTALL)
+        if not m:
+            raise ValueError("No JSON object found in router output")
+        return m.group(0)
+
     try:
-        raw = raw.strip()
-        if raw.startswith("```"):
-            raw = raw.strip()
-            raw = raw.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-        data = json.loads(raw)
+        json_str = _extract_json_object(raw)
+        data = json.loads(json_str)
         if not isinstance(data, dict):
-            raise ValueError("Not a dict")
+            raise ValueError("Router JSON must be an object/dict")
     except Exception:
-        # Fallback: default to RAG both
         return {"strategy": "rag_both", "filename": ""}
 
-    strategy = str(data.get("strategy", "rag_both")).lower()
+    strategy = str(data.get("strategy", "rag_both")).lower().strip()
     filename = str(data.get("filename", "")).strip()
 
-    # Normalize
-    allowed_strategies = {"llm_only", "rag_langchain", "rag_user", "rag_both", "teach_file"}
-    if strategy not in allowed_strategies:
+    allowed = {"llm_only", "rag_langchain", "rag_user", "rag_both", "teach_file"}
+    if strategy not in allowed:
         strategy = "rag_both"
+
+    # Optional safety: don't allow teach/rag_user without uploads
+    if not user_files and strategy in {"rag_user", "teach_file"}:
+        strategy, filename = "rag_both", ""
 
     return {"strategy": strategy, "filename": filename}
 
@@ -516,7 +521,6 @@ def build_file_docs_block(docs: List[Document], max_chars: int = 6000) -> str:
         used += len(snippet)
 
     return "".join(parts).strip() if parts else "No document content available."
-
 
 def _cosine_similarity(vec_a, vec_b) -> float:
     """Compute cosine similarity between two 1D lists of floats."""
