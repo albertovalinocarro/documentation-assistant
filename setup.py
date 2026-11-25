@@ -27,8 +27,6 @@ requirements = [
     "tqdm>=4.65.0",
     "PyPDF2>=3.0.0",
     "python-docx>=0.8.11",
-    "unstructured>=0.10.0",
-    "nltk>=3.8.0",
 ]
 
 dev_requirements = [
@@ -45,8 +43,7 @@ dev_requirements = [
 setup(
     name="documentation-helper",
     version="0.1.0",
-    author="AVC",
-    author_email="",
+    author="Alberto Valiño Carro",
     description="A LangChain-based documentation helper",
     long_description=long_description,
     long_description_content_type="text/markdown",
@@ -55,10 +52,9 @@ setup(
     classifiers=[
         "Development Status :: 3 - Alpha",
         "Intended Audience :: Developers",
-        "License :: OSI Approved :: MIT License",
+        "License :: OSI Approved :: Apache Software License",
         "Operating System :: OS Independent",
         "Programming Language :: Python :: 3",
-        "Programming Language :: Python :: 3.8",
         "Programming Language :: Python :: 3.9",
         "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
@@ -66,7 +62,8 @@ setup(
         "Topic :: Scientific/Engineering :: Artificial Intelligence",
         "Topic :: Text Processing :: Linguistic",
     ],
-    python_requires=">=3.8",
+    license="Apache-2.0",
+    python_requires=">=3.9",
     install_requires=requirements,
     extras_require={
         "dev": dev_requirements,

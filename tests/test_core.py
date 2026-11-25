@@ -5,8 +5,6 @@ Tests for the core DocumentationHelper functionality.
 import pytest
 import tempfile
 import os
-from pathlib import Path
-from unittest.mock import Mock, patch
 
 from documentation_helper import DocumentationHelper, DocumentationHelperConfig
 
@@ -105,7 +103,7 @@ class TestDocumentationHelperConfig:
         """Test default configuration values."""
         config = DocumentationHelperConfig()
         
-        assert config.model.name == "gpt-3.5-turbo"
+        assert config.model.name == "gpt-4o-mini"
         assert config.model.temperature == 0.1
         assert config.embedding.chunk_size == 1000
         assert config.embedding.chunk_overlap == 200

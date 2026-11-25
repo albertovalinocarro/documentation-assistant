@@ -1,4 +1,5 @@
 import os
+import re
 import json
 
 from dotenv import load_dotenv
@@ -669,12 +670,6 @@ def _setup_rag(
 
     # 2️⃣ Vector store + retriever
     vectorstore = PineconeVectorStore(index_name=INDEX_NAME, embedding=embeddings)
-
-    # Compute the style instructions
-    style_instructions = make_style_instructions(answer_style)
-
-    # Compute the mode instructions (persona)
-    mode_instructions = make_model_instructions(mode)
 
     base_kwargs = {"k": k, "include_metadata": True}
 

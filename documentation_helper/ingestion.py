@@ -2,7 +2,6 @@
 Document ingestion utilities for processing various document formats.
 """
 
-import os
 import logging
 from pathlib import Path
 from typing import List, Optional, Dict, Any
@@ -64,7 +63,7 @@ class DocumentIngestion:
         
         if path_obj.is_file():
             documents.extend(self._load_single_file(path_obj))
-        elif path_obj.is_directory():
+        elif path_obj.is_dir():
             documents.extend(self._load_directory(path_obj))
         else:
             logger.error(f"Invalid path: {path}")
@@ -185,11 +184,13 @@ class DocumentIngestion:
             
             split_point = max(last_period, last_newline)
             
-            if split_point > start + self.chunk_size // 2:
+            # split_point is relative to the chunk, so compare against chunk length
+            if split_point > self.chunk_size // 2:
                 end = start + split_point + 1
             
             chunks.append(text[start:end])
-            start = end - self.chunk_overlap
+            # Always move forward, even if overlap >= the chunk just taken
+            start = max(end - self.chunk_overlap, start + 1)
         
         return chunks
     
