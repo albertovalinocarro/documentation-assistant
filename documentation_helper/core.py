@@ -4,7 +4,6 @@ Core documentation helper functionality.
 
 from typing import List, Optional, Dict, Any
 import logging
-from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
